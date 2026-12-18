@@ -46,7 +46,7 @@ object TvAccount {
         val key = Account.anonKey(c)
         val req = Request.Builder().url(Account.url(c) + "/rest/v1/rpc/" + fn)
             .header("apikey", key)
-            .header("User-Agent", "FrameTV/1.0 Android")
+            .header("User-Agent", "FrameTV/1.2 Android")
             .header("Accept", "application/json")
             .post(body.toString().toRequestBody(jsonType)).build()
         http.newCall(req).execute().use { r ->
