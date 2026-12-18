@@ -129,7 +129,7 @@ object Account {
         return try {
             val b = Request.Builder().url(url(c) + path)
                 .header("apikey", key)
-                .header("User-Agent", "FrameTV/1.0 Android")
+                .header("User-Agent", "FrameTV/1.2 Android")
                 .header("Accept", "application/json")
             when {
                 auth && token(c).isNotBlank() -> b.header("Authorization", "Bearer ${token(c)}")
