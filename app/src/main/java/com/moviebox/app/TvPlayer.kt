@@ -1,0 +1,1201 @@
+package com.moviebox.app
+
+import android.net.Uri
+import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private enum class TvPanel { NONE, QUALITY, SUBTITLE, AUDIO, SPEED }
+
+private fun tvFmt(ms: Long): String {
+    if (ms <= 0) return "00:00"
+    val s = ms / 1000
+    val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
+}
+
+private fun tvQualityRank(q: String): Int = when {
+    q.contains("2160") || q.contains("4K", true) -> 5
+    q.contains("1080") -> 4
+    q.contains("720") -> 3
+    q.contains("480") -> 2
+    q.contains("360") -> 1
+    else -> 0
+}
+
+private fun tvSourceKey(s: Source?) = s?.url?.ifBlank { s.magnet } ?: ""
+
+/**
+ * پلیر تلویزیون فریم ۱٫۱ — هم‌سطح پلیر گوشی، سازگار با ریموت:
+ * نوار کنترل فوکوس‌پذیر (پخش/توقف، ±۱۰ ثانیه، نوار پخش با اسکراب D-pad،
+ * ردیف دکمه‌ها)، پنل کیفیت/منبع، زیرنویس (داخلی + OpenSubtitles فارسی)،
+ * ترک صدا، سرعت، نسبت تصویر، قسمت بعدی، بافر بزرگ و سقوط خودکار به
+ * منبع/کیفیت پایین‌تر هنگام گیرکردن. زیرنویس با رندر دستی cueها مثل گوشی.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var req by remember { mutableStateOf(req0) }
+    var allSources by remember {
+        mutableStateOf(
+            (req0.sources + listOf(req0.source))
+                .distinctBy { tvSourceKey(it) }.sortedWith(Api.sourceOrder))
+    }
+    var currentSource by remember { mutableStateOf(req0.source) }
+    val triedSources = remember { mutableStateListOf<String>() }
+    var exited by remember { mutableStateOf(false) }
+    var loadingSource by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf("در حال آماده‌سازی پخش…") }
+    var note by remember { mutableStateOf<String?>(null) }
+    var errorRetries by remember { mutableIntStateOf(0) }
+    var playbackErrorAt by remember { mutableLongStateOf(0L) }
+    var loadGeneration by remember { mutableIntStateOf(0) }
+    var currentUri by remember { mutableStateOf<Uri?>(null) }
+
+    var playing by remember { mutableStateOf(false) }
+    var buffering by remember { mutableStateOf(true) }
+    var showControls by remember { mutableStateOf(true) }
+    var panel by remember { mutableStateOf(TvPanel.NONE) }
+    var positionMs by remember { mutableLongStateOf(req0.startPositionMs) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var bufferedMs by remember { mutableLongStateOf(0L) }
+    var scrubMs by remember { mutableStateOf<Long?>(null) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var aspectIdx by remember { mutableIntStateOf(0) } // 0 جا شدن، 1 پر کردن، 2 برش
+    var cueText by remember { mutableStateOf("") }
+    var tracksVersion by remember { mutableIntStateOf(0) }
+    var subtitlesOffByUser by remember { mutableStateOf(false) }
+    var externalSub by remember { mutableStateOf<File?>(null) }
+    var osSubs by remember { mutableStateOf<List<Subtitle>>(emptyList()) }
+    var osLoading by remember { mutableStateOf(false) }
+    var osLoaded by remember { mutableStateOf(false) }
+    var osMsg by remember { mutableStateOf<String?>(null) }
+    var nextBusy by remember { mutableStateOf(false) }
+    var tRate by remember { mutableLongStateOf(0L) }
+    var tSeeds by remember { mutableIntStateOf(0) }
+    var tProgress by remember { mutableFloatStateOf(0f) }
+
+    val rootFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
+    val panelFocus = remember { FocusRequester() }
+
+    val player = remember {
+        val defSub = Prefs.defaultSubtitle(ctx)
+        val selector = DefaultTrackSelector(ctx).apply {
+            setParameters(buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, defSub == "off")
+                .setPreferredTextLanguage(if (defSub == "off") "fa" else defSub)
+                .setSelectUndeterminedTextLanguage(true)
+                .setPreferredTextRoleFlags(C.ROLE_FLAG_SUBTITLE or C.ROLE_FLAG_CAPTION)
+                .build())
+        }
+        // بافر بزرگ برای اینترنت ناپایدار، مثل گوشی: ۳۰ تا ۱۲۰ ثانیه
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(30_000, 120_000, 2_500, 5_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        ExoPlayer.Builder(ctx)
+            .setTrackSelector(selector)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(
+                DefaultHttpDataSource.Factory()
+                    .setUserAgent("FrameTV/1.1 Android")
+                    .setConnectTimeoutMs(15_000)
+                    .setReadTimeoutMs(30_000)
+                    .setAllowCrossProtocolRedirects(true)))
+            .build()
+    }
+
+    fun saveContinue() {
+        val pos = player.currentPosition
+        val dur = player.duration
+        if (pos > 5000 && dur > 0) {
+            Library.saveContinue(ctx, ContinueEntry(
+                movie = req.movie, epLabel = req.epLabel,
+                magnet = currentSource.magnet.ifBlank { currentSource.url },
+                sourceName = currentSource.name,
+                positionMs = pos, durationMs = dur,
+                season = req.season, episode = req.episode))
+            TvAccount.syncSoon(ctx)
+        }
+    }
+
+    fun exit() {
+        if (exited) return
+        exited = true
+        saveContinue()
+        onExit()
+    }
+
+    fun fallbackSource(): Source? {
+        val curRank = tvQualityRank(currentSource.quality)
+        val untried = allSources.filter {
+            tvSourceKey(it) != tvSourceKey(currentSource) && tvSourceKey(it) !in triedSources
+        }
+        return untried.filter { it.isDirect && tvQualityRank(it.quality) < curRank }
+            .maxByOrNull { tvQualityRank(it.quality) }
+            ?: untried.firstOrNull { it.isDirect }
+            ?: untried.firstOrNull()
+    }
+
+    fun setMedia(uri: Uri, pos: Long) {
+        val builder = MediaItem.Builder().setUri(uri)
+        val sub = externalSub
+        if (sub != null && sub.exists()) {
+            builder.setSubtitleConfigurations(listOf(
+                MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(sub))
+                    .setMimeType(MimeTypes.APPLICATION_SUBRIP)
+                    .setLanguage("fa")
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .setRoleFlags(C.ROLE_FLAG_SUBTITLE).build()))
+        }
+        player.setMediaItem(builder.build(), pos.coerceAtLeast(0))
+        player.setPlaybackSpeed(speed)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    /** بارگذاری یک منبع (مستقیم یا تورنت) از موقعیت مشخص؛ نسل‌محور تا نتیجه دیررس دور ریخته شود */
+    fun loadSource(src: Source, pos: Long) {
+        triedSources += tvSourceKey(currentSource)
+        currentSource = src
+        failed = null
+        loadingSource = true
+        buffering = true
+        positionMs = pos
+        scrubMs = null
+        val gen = ++loadGeneration
+        scope.launch {
+            if (src.isDirect) {
+                val uri = Uri.parse(src.url)
+                currentUri = uri
+                status = ""
+                loadingSource = false
+                setMedia(uri, pos)
+                return@launch
+            }
+            status = "در حال وصل شدن به تورنت…"
+            val ticker = launch {
+                while (true) {
+                    val st = TorrentStream.stats()
+                    tProgress = st.progress; tRate = st.rate; tSeeds = st.seeds
+                    delay(1000)
+                }
+            }
+            val file = withContext(Dispatchers.IO) { TorrentStream.start(ctx, src.magnet) }
+            if (exited || gen != loadGeneration) { ticker.cancel(); return@launch }
+            if (file == null) {
+                ticker.cancel()
+                val fb = fallbackSource()
+                if (fb != null && fb.isDirect) {
+                    note = "تورنت وصل نشد؛ رفتم سراغ پخش مستقیم"
+                    loadSource(fb, pos)
+                } else {
+                    loadingSource = false; buffering = false
+                    failed = TorrentStream.error
+                        ?: "به تورنت وصل نشد؛ منبع دیگری را از «کیفیت» امتحان کن."
+                    showControls = true
+                }
+                return@launch
+            }
+            var waited = 0
+            while (true) {
+                val st = TorrentStream.stats()
+                tProgress = st.progress; tRate = st.rate; tSeeds = st.seeds
+                val have = if (file.exists()) file.length() else 0L
+                status = "دریافت: ${(st.progress * 100).toInt()}٪  •  ${Api.humanSize(st.rate)}/s" +
+                    "  •  سیدر: ${st.seeds}  •  پیر: ${st.peers}"
+                if (have > 8 * 1024 * 1024 || st.progress > 0.03f) break
+                if (exited || gen != loadGeneration) { ticker.cancel(); return@launch }
+                if (waited >= 45 && have == 0L) {
+                    ticker.cancel()
+                    val fb = fallbackSource()
+                    if (fb != null && fb.isDirect) {
+                        note = "از تورنت داده‌ای نیامد؛ رفتم سراغ پخش مستقیم"
+                        TorrentStream.stop()
+                        loadSource(fb, pos)
+                    } else {
+                        loadingSource = false; buffering = false
+                        failed = "از این منبع داده‌ای نمی‌آید؛ سیدرش کم است. منبع دیگری را امتحان کن."
+                        TorrentStream.stop()
+                        showControls = true
+                    }
+                    return@launch
+                }
+                delay(1000); waited++
+            }
+            ticker.cancel()
+            if (exited || gen != loadGeneration) return@launch
+            val uri = Uri.fromFile(file)
+            currentUri = uri
+            status = ""
+            loadingSource = false
+            setMedia(uri, pos)
+        }
+    }
+
+    fun goNextEpisode() {
+        if (!req.movie.isTv || req.season <= 0 || nextBusy) return
+        nextBusy = true
+        saveContinue()
+        note = "در حال گرفتن قسمت بعدی…"
+        scope.launch {
+            var season = req.season
+            var episode = req.episode + 1
+            var sources = withContext(Dispatchers.IO) {
+                Api.episodeSources(req.movie, season, episode)
+            }
+            if (sources.isEmpty()) {
+                season += 1; episode = 1
+                sources = withContext(Dispatchers.IO) {
+                    Api.episodeSources(req.movie, season, episode)
+                }
+            }
+            nextBusy = false
+            if (exited) return@launch
+            if (sources.isEmpty()) {
+                note = "قسمت بعدی پیدا نشد"
+            } else {
+                req = req.copy(
+                    epLabel = "فصل $season قسمت $episode",
+                    season = season, episode = episode, startPositionMs = 0)
+                allSources = sources.distinctBy { tvSourceKey(it) }
+                    .sortedWith(Api.sourceOrder)
+                triedSources.clear()
+                externalSub = null; osLoaded = false; osSubs = emptyList()
+                errorRetries = 0
+                note = "قسمت بعدی: فصل $season قسمت $episode"
+                loadSource(allSources.first(), 0)
+            }
+        }
+    }
+
+    // شروع پخش + زیرنویس فارسی پیش‌فرض (اگر بود) مثل قبل
+    LaunchedEffect(Unit) {
+        runCatching { playFocus.requestFocus() }
+        scope.launch {
+            val subFile = withContext(Dispatchers.IO) {
+                runCatching {
+                    val subs = Api.subtitles(req.movie.imdb, req.movie.title,
+                        Prefs.openSubtitlesKey(ctx))
+                    val fa = subs.firstOrNull { it.lang.startsWith("fa") }
+                    fa?.let {
+                        Api.downloadSubtitle(Prefs.openSubtitlesKey(ctx), it,
+                            File(ctx.filesDir, "subs"))
+                    }
+                }.getOrNull()
+            }
+            if (subFile != null && externalSub == null && !exited) {
+                externalSub = subFile
+                val uri = currentUri
+                if (uri != null && !loadingSource) {
+                    setMedia(uri, player.currentPosition)
+                }
+            }
+        }
+        loadSource(req.source, req.startPositionMs)
+    }
+
+    DisposableEffect(Unit) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+            override fun onPlaybackStateChanged(state: Int) {
+                buffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_ENDED && !exited) {
+                    saveContinue()
+                    if (req.movie.isTv && req.season > 0) goNextEpisode()
+                    else showControls = true
+                }
+            }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (!exited && !loadingSource)
+                    playbackErrorAt = System.currentTimeMillis()
+            }
+            override fun onCues(cueGroup: CueGroup) {
+                cueText = cueGroup.cues.mapNotNull { it.text?.toString() }
+                    .joinToString("\n").replace(Regex("<[^>]+>"), "").trim()
+            }
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                tracksVersion++
+                // انتخاب خودکار اولین ترک فارسی اگر ترک متنی انتخاب نشده (مثل گوشی)
+                if (!subtitlesOffByUser && Prefs.defaultSubtitle(ctx) != "off") {
+                    val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                    if (textGroups.isNotEmpty() && textGroups.none { it.isSelected }) {
+                        val want = Prefs.defaultSubtitle(ctx)
+                        val group = textGroups.firstOrNull { g ->
+                            (0 until g.length).any { idx ->
+                                val f = g.getTrackFormat(idx)
+                                f.language?.startsWith(want) == true ||
+                                    f.label?.contains(want, true) == true
+                            }
+                        } ?: textGroups.first()
+                        val idx = (0 until group.length).firstOrNull { i ->
+                            group.getTrackFormat(i).language?.startsWith(want) == true
+                        } ?: 0
+                        player.trackSelectionParameters =
+                            player.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .setPreferredTextLanguage(want)
+                                .setOverrideForType(
+                                    TrackSelectionOverride(group.mediaTrackGroup, idx))
+                                .build()
+                    }
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            saveContinue()
+            player.removeListener(listener)
+            runCatching { player.stop() }
+            runCatching { player.release() }
+            TorrentStream.stop()
+        }
+    }
+
+    // خطای پخش: تلاش مجدد با عقب‌نشینی، بعد سقوط به منبع دیگر (مثل گوشی)
+    LaunchedEffect(playbackErrorAt) {
+        if (playbackErrorAt == 0L || exited) return@LaunchedEffect
+        val pos = player.currentPosition
+        if (errorRetries < 3) {
+            errorRetries++
+            note = "قطع شد؛ تلاش دوباره $errorRetries از ۳…"
+            delay(2000L * errorRetries)
+            if (exited) return@LaunchedEffect
+            val uri = currentUri
+            if (uri != null) setMedia(uri, pos) else loadSource(currentSource, pos)
+        } else {
+            val fb = fallbackSource()
+            if (fb != null) {
+                note = "این منبع جواب نداد؛ رفتم سراغ منبع دیگر"
+                errorRetries = 0
+                loadSource(fb, pos)
+            } else {
+                failed = "پخش این منبع ناموفق بود؛ منبع دیگری را از «کیفیت» امتحان کن."
+                buffering = false; showControls = true
+            }
+        }
+    }
+
+    // پایش وضعیت + تشخیص گیرکردن و سقوط خودکار (مثل گوشی)
+    LaunchedEffect(Unit) {
+        var bufferingSince = 0L
+        var saveCounter = 0
+        while (true) {
+            delay(500)
+            if (exited) break
+            runCatching {
+                if (scrubMs == null) positionMs = player.currentPosition.coerceAtLeast(0)
+                durationMs = player.duration.coerceAtLeast(0)
+                bufferedMs = player.bufferedPosition.coerceAtLeast(0)
+                playing = player.isPlaying
+                buffering = player.playbackState == Player.STATE_BUFFERING || loadingSource
+            }
+            if (!currentSource.isDirect) {
+                val st = TorrentStream.stats()
+                tProgress = st.progress; tRate = st.rate; tSeeds = st.seeds
+            }
+            if (buffering && player.playWhenReady && !loadingSource) {
+                if (bufferingSince == 0L) bufferingSince = System.currentTimeMillis()
+                val stalledFor = System.currentTimeMillis() - bufferingSince
+                if (stalledFor > 15_000) {
+                    val fb = fallbackSource()
+                    if (fb != null) {
+                        note = "پخش گیر کرد؛ رفتم سراغ کیفیت/منبع پایین‌تر"
+                        bufferingSince = 0L
+                        loadSource(fb, positionMs)
+                    } else if (stalledFor > 45_000) {
+                        note = "اتصال ضعیف است؛ در حال وصل شدن دوباره…"
+                        bufferingSince = 0L
+                        errorRetries = 0
+                        val uri = currentUri
+                        if (uri != null) setMedia(uri, positionMs)
+                        else loadSource(currentSource, positionMs)
+                    }
+                }
+            } else bufferingSince = 0L
+            if (++saveCounter >= 20) { saveCounter = 0; saveContinue() }
+        }
+    }
+
+    // مخفی شدن خودکار کنترل‌ها
+    LaunchedEffect(showControls, playing, panel, buffering, scrubMs) {
+        if (showControls && playing && panel == TvPanel.NONE && !buffering && scrubMs == null) {
+            delay(4000)
+            showControls = false
+            runCatching { rootFocus.requestFocus() }
+        }
+    }
+    LaunchedEffect(note) {
+        if (note != null) { delay(4000); note = null }
+    }
+    LaunchedEffect(panel) {
+        if (panel != TvPanel.NONE) {
+            delay(60)
+            runCatching { panelFocus.requestFocus() }
+        }
+        if (panel == TvPanel.SUBTITLE && !osLoaded && !osLoading) {
+            osLoading = true
+            osSubs = withContext(Dispatchers.IO) {
+                Api.subtitles(req.movie.imdb, req.movie.title, Prefs.openSubtitlesKey(ctx))
+            }
+            osLoading = false; osLoaded = true
+        }
+    }
+
+    fun togglePlay() {
+        if (player.isPlaying) player.pause() else player.play()
+        showControls = true
+    }
+    fun seekBy(deltaMs: Long) {
+        val end = if (durationMs > 0) durationMs - 1000 else Long.MAX_VALUE
+        val target = (player.currentPosition + deltaMs).coerceIn(0, end.coerceAtLeast(0))
+        player.seekTo(target)
+        positionMs = target
+        showControls = true
+    }
+
+    BackHandler {
+        when {
+            panel != TvPanel.NONE -> {
+                panel = TvPanel.NONE
+                scope.launch { delay(60); runCatching { playFocus.requestFocus() } }
+            }
+            showControls && playing -> {
+                showControls = false
+                runCatching { rootFocus.requestFocus() }
+            }
+            else -> exit()
+        }
+    }
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .focusRequester(rootFocus).focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (ev.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> { player.play(); showControls = true; true }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> { player.pause(); showControls = true; true }
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { togglePlay(); true }
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(10_000); true }
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> { seekBy(-10_000); true }
+                    KeyEvent.KEYCODE_MEDIA_NEXT -> { goNextEpisode(); true }
+                    KeyEvent.KEYCODE_CAPTIONS -> {
+                        if (panel == TvPanel.SUBTITLE) panel = TvPanel.NONE
+                        else { showControls = true; panel = TvPanel.SUBTITLE }
+                        true
+                    }
+                    else -> {
+                        if (!showControls && panel == TvPanel.NONE) {
+                            // کنترل‌ها مخفی‌اند: چپ/راست جلو و عقب، وسط پخش/توقف، بقیه فقط نمایش
+                            when (ev.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_LEFT -> { seekBy(-10_000); true }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> { seekBy(10_000); true }
+                                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                                KeyEvent.KEYCODE_NUMPAD_ENTER -> { togglePlay(); true }
+                                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                    showControls = true
+                                    scope.launch {
+                                        delay(60); runCatching { playFocus.requestFocus() }
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
+                        } else false
+                    }
+                }
+            },
+    ) {
+        AndroidView(
+            factory = { c ->
+                PlayerView(c).apply {
+                    this.player = player
+                    useController = false
+                    keepScreenOn = true
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                }
+            },
+            update = { view ->
+                if (view.player !== player) view.player = player
+                view.resizeMode = when (aspectIdx) {
+                    1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+                view.subtitleView?.visibility = android.view.View.GONE
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // زیرنویس: رندر دستی cueها با Compose، مثل گوشی
+        if (cueText.isNotBlank() && !subtitlesOffByUser) {
+            Box(
+                Modifier.fillMaxSize()
+                    .padding(bottom = if (showControls) 210.dp else 56.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Text(
+                    cueText, color = Color.White, fontFamily = Vazir,
+                    fontWeight = FontWeight.Bold, fontSize = 30.sp, lineHeight = 42.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 120.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 20.dp, vertical = 8.dp))
+            }
+        }
+
+        note?.let { n ->
+            Box(Modifier.fillMaxSize().padding(top = 84.dp),
+                contentAlignment = Alignment.TopCenter) {
+                Text(n, color = Color.White, fontFamily = Vazir,
+                    fontWeight = FontWeight.Bold, fontSize = 20.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.7f))
+                        .padding(horizontal = 24.dp, vertical = 10.dp))
+            }
+        }
+
+        // بافرینگ / وضعیت / خطا وسط صفحه
+        val err = failed
+        if (err != null) {
+            Column(
+                Modifier.align(Alignment.Center).padding(40.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Filled.CloudOff, null, tint = Silver,
+                    modifier = Modifier.size(64.dp))
+                Spacer(Modifier.height(18.dp))
+                Text(err, color = Color.White, fontFamily = Vazir, fontSize = 22.sp,
+                    textAlign = TextAlign.Center)
+                Spacer(Modifier.height(24.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    TvButton("تلاش دوباره", Icons.Filled.Refresh, primary = true) {
+                        errorRetries = 0
+                        loadSource(currentSource, positionMs)
+                    }
+                    val fb = fallbackSource()
+                    if (fb != null) TvButton("منبع دیگر", Icons.Filled.HighQuality) {
+                        loadSource(fb, positionMs)
+                    }
+                    TvButton("برگشت", Icons.Filled.ArrowForward) { exit() }
+                }
+            }
+        } else if (buffering || status.isNotBlank()) {
+            Column(
+                Modifier.align(Alignment.Center)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color.Black.copy(alpha = 0.5f)).padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(color = Red, modifier = Modifier.size(60.dp))
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    status.ifBlank { "در حال بافرینگ…" },
+                    color = Color.White, fontFamily = Vazir,
+                    fontWeight = FontWeight.Bold, fontSize = 21.sp)
+                val aheadSec = ((bufferedMs - positionMs).coerceAtLeast(0) / 1000)
+                Text(
+                    if (!currentSource.isDirect)
+                        "سرعت دریافت: ${Api.humanSize(tRate)}/s  •  سیدر: $tSeeds"
+                    else "بافر جلوتر: $aheadSec ثانیه",
+                    color = Silver, fontFamily = Vazir, fontSize = 17.sp)
+            }
+        }
+
+        // کنترل‌ها: عنوان بالا، ردیف وسط، نوار پخش، ردیف دکمه‌ها
+        AnimatedVisibility(visible = showControls, enter = fadeIn(), exit = fadeOut()) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxWidth().height(150.dp).align(Alignment.TopCenter)
+                    .background(Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.8f), Color.Transparent))))
+                Box(Modifier.fillMaxWidth().height(300.dp).align(Alignment.BottomCenter)
+                    .background(Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.92f)))))
+
+                // عنوان و کیفیت بالا
+                Column(Modifier.align(Alignment.TopStart)
+                    .padding(horizontal = 52.dp, vertical = 36.dp)) {
+                    Text(
+                        req.movie.title +
+                            if (req.epLabel.isNotBlank()) " — ${req.epLabel}" else "",
+                        color = Color.White, fontFamily = Vazir,
+                        fontWeight = FontWeight.Bold, fontSize = 32.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        (if (currentSource.isDirect) "پخش مستقیم" else "تورنت") +
+                            if (currentSource.quality.isNotBlank())
+                                "  •  ${currentSource.quality}" else "",
+                        color = Silver, fontFamily = Vazir, fontSize = 18.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .padding(horizontal = 52.dp, vertical = 28.dp),
+                ) {
+                    // ردیف وسط: جلو (راست) ، پخش/توقف، عقب (چپ) — مثل گوشی
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TvRoundButton(Icons.Filled.Forward10, "۱۰ ثانیه جلو") { seekBy(10_000) }
+                        Spacer(Modifier.width(30.dp))
+                        TvRoundButton(
+                            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            if (playing) "توقف" else "پخش",
+                            big = true, focusRequester = playFocus,
+                        ) { togglePlay() }
+                        Spacer(Modifier.width(30.dp))
+                        TvRoundButton(Icons.Filled.Replay10, "۱۰ ثانیه عقب") { seekBy(-10_000) }
+                    }
+                    Spacer(Modifier.height(20.dp))
+
+                    // نوار پخش LTR با بافر و اسکراب D-pad
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        val shown = scrubMs ?: positionMs
+                        var seekFocused by remember { mutableStateOf(false) }
+                        var scrubStep by remember { mutableLongStateOf(10_000L) }
+                        var lastScrubAt by remember { mutableLongStateOf(0L) }
+                        Column {
+                            Box(
+                                Modifier.fillMaxWidth().height(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(
+                                        if (seekFocused) 2.dp else 0.dp,
+                                        if (seekFocused) Red else Color.Transparent,
+                                        RoundedCornerShape(10.dp))
+                                    .onFocusChanged {
+                                        seekFocused = it.isFocused
+                                        if (!it.isFocused && scrubMs != null) {
+                                            player.seekTo(scrubMs!!)
+                                            positionMs = scrubMs!!
+                                            scrubMs = null
+                                        }
+                                    }
+                                    .focusable()
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type != KeyEventType.KeyDown)
+                                            return@onPreviewKeyEvent false
+                                        when (ev.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_LEFT,
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                val now = System.currentTimeMillis()
+                                                // نگه داشتن دکمه: گام اسکراب بزرگ‌تر می‌شود
+                                                scrubStep = if (now - lastScrubAt < 350)
+                                                    (scrubStep * 2).coerceAtMost(300_000L)
+                                                else 10_000L
+                                                lastScrubAt = now
+                                                val dir =
+                                                    if (ev.nativeKeyEvent.keyCode ==
+                                                        KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
+                                                val base = scrubMs ?: player.currentPosition
+                                                val end = if (durationMs > 0)
+                                                    durationMs - 1000 else Long.MAX_VALUE
+                                                scrubMs = (base + dir * scrubStep)
+                                                    .coerceIn(0, end.coerceAtLeast(0))
+                                                showControls = true
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_CENTER,
+                                            KeyEvent.KEYCODE_ENTER,
+                                            KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                                scrubMs?.let {
+                                                    player.seekTo(it); positionMs = it
+                                                }
+                                                scrubMs = null
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+                                        .height(if (seekFocused) 8.dp else 6.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0xFF3A3A40)),
+                                ) {
+                                    val bufFrac = if (durationMs > 0)
+                                        (bufferedMs.toFloat() / durationMs).coerceIn(0f, 1f)
+                                    else 0f
+                                    Box(Modifier.fillMaxHeight().fillMaxWidth(bufFrac)
+                                        .background(Color.White.copy(alpha = 0.45f)))
+                                    val frac = if (durationMs > 0)
+                                        (shown.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                                    Box(Modifier.fillMaxHeight().fillMaxWidth(frac)
+                                        .background(Red))
+                                }
+                                // دستگیره
+                                val frac = if (durationMs > 0)
+                                    (shown.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                                Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+                                    Box(
+                                        Modifier.fillMaxWidth(frac),
+                                        contentAlignment = Alignment.CenterEnd,
+                                    ) {
+                                        Box(Modifier.size(if (seekFocused) 22.dp else 16.dp)
+                                            .clip(CircleShape).background(Red)
+                                            .border(2.dp, Color.White, CircleShape))
+                                    }
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                                Text(tvFmt(shown), color = Color.White, fontFamily = Vazir,
+                                    fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                Text("  /  ${tvFmt(durationMs)}", color = Silver,
+                                    fontFamily = Vazir, fontSize = 18.sp)
+                                Spacer(Modifier.weight(1f))
+                                if (scrubMs != null)
+                                    Text("وسط را بزن تا برود آنجا   ", color = Red,
+                                        fontFamily = Vazir, fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold)
+                                Text("-" + tvFmt((durationMs - shown).coerceAtLeast(0)),
+                                    color = Silver, fontFamily = Vazir, fontSize = 18.sp)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+
+                    // ردیف دکمه‌های پایین
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (req.movie.isTv && req.season > 0) {
+                            TvActionButton(
+                                Icons.Filled.SkipNext,
+                                if (nextBusy) "در حال گرفتن…" else "قسمت بعدی",
+                            ) { goNextEpisode() }
+                        }
+                        TvActionButton(
+                            Icons.Filled.HighQuality,
+                            currentSource.quality.ifBlank { "کیفیت" },
+                        ) { panel = TvPanel.QUALITY }
+                        TvActionButton(Icons.Filled.Subtitles, "زیرنویس") {
+                            panel = TvPanel.SUBTITLE
+                        }
+                        TvActionButton(Icons.Filled.Audiotrack, "صدا") {
+                            panel = TvPanel.AUDIO
+                        }
+                        TvActionButton(Icons.Filled.Speed, "${speed}x") {
+                            panel = TvPanel.SPEED
+                        }
+                        TvActionButton(
+                            Icons.Filled.AspectRatio,
+                            listOf("جا شدن", "پر کردن", "برش")[aspectIdx],
+                        ) {
+                            aspectIdx = (aspectIdx + 1) % 3
+                            note = "نسبت تصویر: " +
+                                listOf("جا شدن در صفحه", "پر کردن صفحه",
+                                    "برش و بزرگ‌نمایی")[aspectIdx]
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (!currentSource.isDirect) {
+                            Text(
+                                "دریافت: ${(tProgress * 100).toInt()}٪  •  ${Api.humanSize(tRate)}/s",
+                                color = Silver, fontFamily = Vazir, fontSize = 16.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // پنل‌های انتخاب سمت راست صفحه، با ریموت
+        if (panel != TvPanel.NONE) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
+            Column(
+                Modifier.align(Alignment.CenterStart).fillMaxHeight().width(560.dp)
+                    .background(Color(0xF2141418))
+                    .padding(horizontal = 30.dp, vertical = 36.dp),
+            ) {
+                Text(
+                    when (panel) {
+                        TvPanel.QUALITY -> "کیفیت و منبع پخش"
+                        TvPanel.SUBTITLE -> "زیرنویس"
+                        TvPanel.AUDIO -> "ترک صدا"
+                        TvPanel.SPEED -> "سرعت پخش"
+                        TvPanel.NONE -> ""
+                    },
+                    color = Color.White, fontFamily = Vazir,
+                    fontWeight = FontWeight.Bold, fontSize = 26.sp)
+                Spacer(Modifier.height(6.dp))
+                Text("برگشت: بستن", color = Silver, fontFamily = Vazir, fontSize = 15.sp)
+                Spacer(Modifier.height(18.dp))
+
+                @Suppress("UNUSED_EXPRESSION") tracksVersion
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 6.dp),
+                ) {
+                    when (panel) {
+                        TvPanel.QUALITY -> {
+                            if (allSources.isEmpty()) item {
+                                Text("منبع دیگری نیست.", color = Silver,
+                                    fontFamily = Vazir, fontSize = 18.sp)
+                            }
+                            items(allSources) { src ->
+                                val selected = tvSourceKey(src) == tvSourceKey(currentSource)
+                                TvPanelRow(
+                                    title = src.quality.ifBlank { "کیفیت نامشخص" },
+                                    subtitle = (if (src.isDirect) "پخش مستقیم"
+                                        else "تورنت • سیدر ${src.seeds}") +
+                                        (if (src.size.isNotBlank()) " • ${src.size}" else "") +
+                                        "\n" + src.name,
+                                    selected = selected,
+                                    focusRequester = if (selected) panelFocus else null,
+                                ) {
+                                    panel = TvPanel.NONE
+                                    if (!selected) {
+                                        errorRetries = 0
+                                        loadSource(src, player.currentPosition)
+                                    }
+                                    scope.launch {
+                                        delay(60); runCatching { playFocus.requestFocus() }
+                                    }
+                                }
+                            }
+                        }
+                        TvPanel.SPEED -> {
+                            items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)) { s ->
+                                TvPanelRow("${s}x", "", selected = s == speed,
+                                    focusRequester = if (s == speed) panelFocus else null) {
+                                    speed = s
+                                    player.setPlaybackSpeed(s)
+                                    panel = TvPanel.NONE
+                                    scope.launch {
+                                        delay(60); runCatching { playFocus.requestFocus() }
+                                    }
+                                }
+                            }
+                        }
+                        TvPanel.SUBTITLE -> {
+                            val textGroups = player.currentTracks.groups
+                                .filter { it.type == C.TRACK_TYPE_TEXT }
+                            item {
+                                TvPanelRow("خاموش", "",
+                                    selected = textGroups.none { it.isSelected },
+                                    focusRequester = panelFocus) {
+                                    subtitlesOffByUser = true
+                                    cueText = ""
+                                    player.trackSelectionParameters =
+                                        player.trackSelectionParameters.buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                            .build()
+                                    panel = TvPanel.NONE
+                                    scope.launch {
+                                        delay(60); runCatching { playFocus.requestFocus() }
+                                    }
+                                }
+                            }
+                            textGroups.forEach { group ->
+                                for (i in 0 until group.length) {
+                                    val f = group.getTrackFormat(i)
+                                    val langName = when {
+                                        f.language?.startsWith("fa") == true -> "فارسی"
+                                        f.language?.startsWith("en") == true -> "انگلیسی"
+                                        f.language?.startsWith("ar") == true -> "عربی"
+                                        else -> f.language ?: ""
+                                    }
+                                    val cleanLabel = (f.label ?: "")
+                                        .replace(
+                                            Regex("\\s*[•·-]\\s*(fa|en|ar)\\s*$",
+                                                RegexOption.IGNORE_CASE), "")
+                                        .trim()
+                                    val label = listOf(langName, cleanLabel)
+                                        .filter { it.isNotBlank() }.distinct()
+                                        .joinToString(" • ").ifBlank { "زیرنویس ${i + 1}" }
+                                    item(key = "sub-${group.mediaTrackGroup.hashCode()}-$i") {
+                                        TvPanelRow(label, "زیرنویس داخلی منبع",
+                                            selected = group.isTrackSelected(i)) {
+                                            subtitlesOffByUser = false
+                                            player.trackSelectionParameters =
+                                                player.trackSelectionParameters.buildUpon()
+                                                    .setTrackTypeDisabled(
+                                                        C.TRACK_TYPE_TEXT, false)
+                                                    .setOverrideForType(
+                                                        TrackSelectionOverride(
+                                                            group.mediaTrackGroup, i))
+                                                    .build()
+                                            panel = TvPanel.NONE
+                                            scope.launch {
+                                                delay(60)
+                                                runCatching { playFocus.requestFocus() }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                Spacer(Modifier.height(14.dp))
+                                Text("زیرنویس فارسی (OpenSubtitles)",
+                                    color = Color.White, fontFamily = Vazir,
+                                    fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                                Spacer(Modifier.height(8.dp))
+                                when {
+                                    osLoading -> Row(
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(color = Red,
+                                            modifier = Modifier.size(24.dp))
+                                        Spacer(Modifier.width(12.dp))
+                                        Text("در حال گرفتن فهرست زیرنویس…", color = Silver,
+                                            fontFamily = Vazir, fontSize = 17.sp)
+                                    }
+                                    osLoaded && osSubs.isEmpty() ->
+                                        Text("زیرنویس فارسی پیدا نشد.", color = Silver,
+                                            fontFamily = Vazir, fontSize = 17.sp)
+                                }
+                                osMsg?.let {
+                                    Text(it, color = Color(0xFFFFC46B),
+                                        fontFamily = Vazir, fontSize = 16.sp)
+                                }
+                            }
+                            items(osSubs) { sub ->
+                                TvPanelRow(
+                                    title = (if (sub.lang == "fa") "فارسی" else "انگلیسی") +
+                                        " • محبوبیت ${sub.downloads}",
+                                    subtitle = sub.name,
+                                    selected = externalSub?.name == "sub-${sub.id}.srt",
+                                ) {
+                                    osMsg = "در حال گرفتن و وصل کردن زیرنویس…"
+                                    scope.launch {
+                                        val f = withContext(Dispatchers.IO) {
+                                            Api.downloadSubtitle(
+                                                Prefs.openSubtitlesKey(ctx), sub,
+                                                File(ctx.filesDir, "subs"))
+                                        }
+                                        if (f == null) {
+                                            osMsg = "گرفتن زیرنویس ناموفق بود؛ " +
+                                                "شاید سهمیه روزانه تمام شده باشد."
+                                        } else {
+                                            externalSub = f
+                                            subtitlesOffByUser = false
+                                            val uri = currentUri
+                                            if (uri != null) {
+                                                // setMedia زیرنویس تازه را می‌خواند
+                                                val pos = player.currentPosition
+                                                val builder = MediaItem.Builder().setUri(uri)
+                                                    .setSubtitleConfigurations(listOf(
+                                                        MediaItem.SubtitleConfiguration
+                                                            .Builder(Uri.fromFile(f))
+                                                            .setMimeType(
+                                                                MimeTypes.APPLICATION_SUBRIP)
+                                                            .setLanguage("fa")
+                                                            .setSelectionFlags(
+                                                                C.SELECTION_FLAG_DEFAULT)
+                                                            .setRoleFlags(
+                                                                C.ROLE_FLAG_SUBTITLE)
+                                                            .build()))
+                                                player.setMediaItem(builder.build(), pos)
+                                                player.setPlaybackSpeed(speed)
+                                                player.prepare()
+                                                player.playWhenReady = true
+                                            }
+                                            osMsg = "زیرنویس وصل شد."
+                                            panel = TvPanel.NONE
+                                            delay(60)
+                                            runCatching { playFocus.requestFocus() }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        TvPanel.AUDIO -> {
+                            val audioGroups = player.currentTracks.groups
+                                .filter { it.type == C.TRACK_TYPE_AUDIO }
+                            if (audioGroups.isEmpty()) item {
+                                Text("ترک صدای جداگانه‌ای در این منبع نیست.",
+                                    color = Silver, fontFamily = Vazir, fontSize = 18.sp)
+                            }
+                            audioGroups.forEach { group ->
+                                for (i in 0 until group.length) {
+                                    val f = group.getTrackFormat(i)
+                                    val label = listOfNotNull(f.label, f.language)
+                                        .joinToString(" • ").ifBlank { "صدا ${i + 1}" }
+                                    val detail = listOfNotNull(
+                                        f.codecs,
+                                        if (f.channelCount > 0) "${f.channelCount} کانال"
+                                        else null,
+                                        if (f.bitrate > 0) "${f.bitrate / 1000} kbps"
+                                        else null,
+                                    ).joinToString(" • ")
+                                    item(key = "aud-${group.mediaTrackGroup.hashCode()}-$i") {
+                                        TvPanelRow(label, detail,
+                                            selected = group.isTrackSelected(i),
+                                            focusRequester =
+                                                if (group.isTrackSelected(i)) panelFocus
+                                                else null) {
+                                            player.trackSelectionParameters =
+                                                player.trackSelectionParameters.buildUpon()
+                                                    .setOverrideForType(
+                                                        TrackSelectionOverride(
+                                                            group.mediaTrackGroup, i))
+                                                    .build()
+                                            panel = TvPanel.NONE
+                                            scope.launch {
+                                                delay(60)
+                                                runCatching { playFocus.requestFocus() }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        TvPanel.NONE -> {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvRoundButton(
+    icon: ImageVector, label: String, big: Boolean = false,
+    focusRequester: FocusRequester? = null, onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.size(if (big) 96.dp else 76.dp)
+            .scale(if (focused) 1.1f else 1f)
+            .clip(CircleShape)
+            .background(
+                if (focused) Red else Color.White.copy(alpha = 0.16f), CircleShape)
+            .border(if (focused) 3.dp else 0.dp,
+                if (focused) Color.White else Color.Transparent, CircleShape)
+            .onFocusChanged { focused = it.isFocused }
+            .then(
+                if (focusRequester != null) Modifier.focusRequester(focusRequester)
+                else Modifier)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, tint = Color.White,
+            modifier = Modifier.size(if (big) 56.dp else 44.dp))
+    }
+}
+
+@Composable
+private fun TvActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        Modifier.scale(if (focused) 1.06f else 1f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (focused) Red else Color(0xCC1C1C20), RoundedCornerShape(12.dp))
+            .border(if (focused) 2.dp else 0.dp,
+                if (focused) Color.White else Color.Transparent, RoundedCornerShape(12.dp))
+            .onFocusChanged { focused = it.isFocused }
+            .clickable { onClick() }
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, label, tint = Color.White, modifier = Modifier.size(26.dp))
+        Spacer(Modifier.width(9.dp))
+        Text(label, color = Color.White, fontFamily = Vazir,
+            fontWeight = FontWeight.Bold, fontSize = 17.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun TvPanelRow(
+    title: String, subtitle: String, selected: Boolean,
+    focusRequester: FocusRequester? = null, onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                when {
+                    focused -> Color(0xFF2A2A30)
+                    selected -> Color(0xFF26282E)
+                    else -> Color.Transparent
+                }, RoundedCornerShape(12.dp))
+            .border(if (focused) 2.dp else 0.dp,
+                if (focused) Red else Color.Transparent, RoundedCornerShape(12.dp))
+            .onFocusChanged { focused = it.isFocused }
+            .then(
+                if (focusRequester != null) Modifier.focusRequester(focusRequester)
+                else Modifier)
+            .clickable { onClick() }
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontFamily = Vazir,
+                fontWeight = FontWeight.Bold, fontSize = 19.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank())
+                Text(subtitle, color = Silver, fontFamily = Vazir, fontSize = 15.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 22.sp)
+        }
+        if (selected) Icon(Icons.Filled.Check, null, tint = Red,
+            modifier = Modifier.size(28.dp))
+    }
+}
