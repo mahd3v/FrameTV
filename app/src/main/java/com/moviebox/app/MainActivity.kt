@@ -10,6 +10,10 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,12 +35,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -104,11 +110,14 @@ fun TvApp() {
     var tab by remember { mutableStateOf(TvTab.HOME) }
     var detail by remember { mutableStateOf<Movie?>(null) }
     var play by remember { mutableStateOf<PlayReq?>(null) }
+    var showSplash by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) { delay(2300); showSplash = false }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { runCatching { TvAccount.pullAndMerge(ctx) } }
     }
 
+    Box(Modifier.fillMaxSize()) {
     when {
         play != null -> TvPlayer(play!!) { play = null }
         detail != null -> {
@@ -133,6 +142,65 @@ fun TvApp() {
                     }
                 }
             }
+        }
+    }
+    if (showSplash) TvSplashScreen()
+    }
+}
+
+// ---------- اسپلش تمام‌صفحه مثل گوشی ----------
+@Composable
+fun TvSplashScreen() {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { progress.animateTo(1f, tween(2200, easing = LinearEasing)) }
+    val p = progress.value
+    val wordAlpha = when {
+        p < 0.10f -> p / 0.10f
+        p > 0.86f -> (1f - (p - 0.86f) / 0.14f).coerceIn(0f, 1f)
+        else -> 1f
+    }
+    val wordScale = 0.94f + 0.08f * FastOutSlowInEasing.transform((p / 0.55f).coerceIn(0f, 1f))
+    val spinnerAlpha = when {
+        p < 0.22f -> 0f
+        p < 0.34f -> (p - 0.22f) / 0.12f
+        p > 0.86f -> wordAlpha
+        else -> 1f
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = wordScale; scaleY = wordScale; alpha = wordAlpha
+                    },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    val arcY = listOf(26f, 10f, 0f, 10f, 26f)
+                    val arcScaleY = listOf(1.08f, 1.02f, 0.97f, 1.02f, 1.08f)
+                    val arcRotation = listOf(-2.5f, -1.2f, 0f, 1.2f, 2.5f)
+                    "FRAME".forEachIndexed { i, ch ->
+                        val lp = ((p - i * 0.045f) / 0.34f).coerceIn(0f, 1f)
+                        val eased = FastOutSlowInEasing.transform(lp)
+                        Text(
+                            ch.toString(), color = Red, fontWeight = FontWeight.Black,
+                            fontSize = 118.sp, letterSpacing = 2.sp,
+                            modifier = Modifier.graphicsLayer {
+                                val sc = 0.72f + 0.28f * eased
+                                scaleX = sc
+                                scaleY = sc * arcScaleY[i]
+                                alpha = eased
+                                translationY = arcY[i] + (1f - eased) * 30f
+                                rotationZ = arcRotation[i] * eased
+                            })
+                    }
+                }
+            }
+            Spacer(Modifier.height(72.dp))
+            CircularProgressIndicator(
+                modifier = Modifier.size(58.dp).alpha(spinnerAlpha),
+                color = Red,
+                trackColor = Red.copy(alpha = 0.18f),
+                strokeWidth = 5.dp)
         }
     }
 }
@@ -1055,7 +1123,7 @@ fun AccountScreen() {
             }
         }
         Spacer(Modifier.height(16.dp))
-        Text("فریم تلویزیون نسخه ۱٫۱", color = Silver, fontFamily = Vazir, fontSize = 15.sp)
+        Text("فریم تلویزیون نسخه ۱٫۲", color = Silver, fontFamily = Vazir, fontSize = 15.sp)
     }
 
     // پاپ‌آپ به‌روزرسانی مثل گوشی، با دکمه‌های فوکوس‌پذیر ریموت
