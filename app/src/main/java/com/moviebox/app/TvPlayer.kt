@@ -157,7 +157,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(
                 DefaultHttpDataSource.Factory()
-                    .setUserAgent("FrameTV/1.1 Android")
+                    .setUserAgent("FrameTV/1.2 Android")
                     .setConnectTimeoutMs(15_000)
                     .setReadTimeoutMs(30_000)
                     .setAllowCrossProtocolRedirects(true)))
