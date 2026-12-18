@@ -485,10 +485,8 @@ fun MyFrameScreen(updateMsg: String?, checkUpdate: () -> Unit) {
 
     var defQuality by remember { mutableStateOf(Prefs.defaultQuality(ctx)) }
     var defSub by remember { mutableStateOf(Prefs.defaultSubtitle(ctx)) }
-    var wifiOnly by remember { mutableStateOf(Prefs.wifiOnlyDownload(ctx)) }
     var cacheMb by remember { mutableStateOf(FrameCache.cacheSize(ctx) / 1048576) }
     var confirmClearCache by remember { mutableStateOf(false) }
-    var confirmDeleteDownloads by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
     var showSubDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
@@ -624,7 +622,7 @@ fun MyFrameScreen(updateMsg: String?, checkUpdate: () -> Unit) {
                 fontFamily = Vazir, modifier = Modifier.padding(top = 12.dp))
         }
 
-        SettingsSection("پخش و دانلود")
+        SettingsSection("پخش")
         val qualityLabel = when (defQuality) {
             "480" -> "480p"; "720" -> "720p"; "1080" -> "1080p"; "2160" -> "4K"
             else -> "خودکار"
@@ -638,27 +636,12 @@ fun MyFrameScreen(updateMsg: String?, checkUpdate: () -> Unit) {
             when (defSub) { "en" -> "انگلیسی"; "off" -> "خاموش"; else -> "فارسی" },
             value = when (defSub) { "en" -> "انگلیسی"; "off" -> "خاموش"; else -> "فارسی" },
             onClick = { showSubDialog = true })
-        Spacer(Modifier.height(10.dp))
-        SettingsRow(Icons.Filled.Wifi, "دانلود فقط با وای‌فای",
-            "در حالت فعال، دانلود فقط با وای‌فای انجام می‌شود",
-            trailing = {
-                Switch(checked = wifiOnly, onCheckedChange = {
-                    wifiOnly = it; Prefs.set(ctx, "wifi_only", if (it) "1" else "0")
-                }, colors = SwitchDefaults.colors(checkedThumbColor = Color.White,
-                    checkedTrackColor = Red, uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = Color(0xFF3A3A42), uncheckedBorderColor = Color.Transparent))
-            })
 
         SettingsSection("حافظه")
-        SettingsRow(Icons.Filled.Download, "پاک کردن کش",
+        SettingsRow(Icons.Filled.Storage, "پاک کردن کش",
             "پوسترها و داده‌های موقت دوباره گرفته می‌شوند",
             value = "$cacheMb مگابایت",
             onClick = { confirmClearCache = true })
-        Spacer(Modifier.height(10.dp))
-        SettingsRow(Icons.Filled.Delete, "حذف فایل‌های دانلودشده",
-            "همه فیلم‌ها و قسمت‌های دانلودشده حذف می‌شوند",
-            value = "${Library.downloads(ctx).size} فایل",
-            onClick = { confirmDeleteDownloads = true })
 
         SettingsSection("درباره و به‌روزرسانی")
         SettingsRow(Icons.Filled.Info, "درباره فریم", "نسخه ۳٫۸",
@@ -746,7 +729,7 @@ fun MyFrameScreen(updateMsg: String?, checkUpdate: () -> Unit) {
             containerColor = Color(0xFF141418), shape = RoundedCornerShape(20.dp),
             title = { Text("پاک کردن کش؟", color = Color.White, fontFamily = Vazir,
                 fontWeight = FontWeight.Bold) },
-            text = { Text("پوسترها و داده‌های ذخیره‌شده پاک می‌شوند و دوباره گرفته می‌شوند. دانلودها و حساب کاربری دست نمی‌خورند.",
+            text = { Text("پوسترها و داده‌های ذخیره‌شده پاک می‌شوند و دوباره گرفته می‌شوند. حساب کاربری دست نمی‌خورد.",
                 color = Silver, fontFamily = Vazir) },
             confirmButton = {
                 Button(onClick = {
@@ -762,36 +745,6 @@ fun MyFrameScreen(updateMsg: String?, checkUpdate: () -> Unit) {
                 }
             },
             dismissButton = { TextButton(onClick = { confirmClearCache = false }) {
-                Text("انصراف", color = Silver, fontFamily = Vazir) } })
-    }
-    if (confirmDeleteDownloads) {
-        AlertDialog(onDismissRequest = { confirmDeleteDownloads = false },
-            containerColor = Color(0xFF141418), shape = RoundedCornerShape(20.dp),
-            title = { Text("حذف همه دانلودها؟", color = Color.White, fontFamily = Vazir,
-                fontWeight = FontWeight.Bold) },
-            text = { Text("همه فیلم‌ها و قسمت‌های دانلودشده از گوشی حذف می‌شوند و قابل برگشت نیست.",
-                color = Silver, fontFamily = Vazir) },
-            confirmButton = {
-                Button(onClick = {
-                    confirmDeleteDownloads = false
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            Library.downloads(ctx).forEach { e ->
-                                if (e.filePath.isNotBlank())
-                                    runCatching { java.io.File(e.filePath).delete() }
-                                Library.removeDownload(ctx, e)
-                            }
-                            runCatching { java.io.File(ctx.filesDir, "downloads")
-                                .listFiles()?.forEach { it.delete() } }
-                        }
-                        msg = "همه دانلودها حذف شد"
-                    }
-                }, colors = ButtonDefaults.buttonColors(containerColor = Red),
-                    shape = RoundedCornerShape(12.dp)) {
-                    Text("حذف کن", color = Color.White, fontFamily = Vazir, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmDeleteDownloads = false }) {
                 Text("انصراف", color = Silver, fontFamily = Vazir) } })
     }
 }
