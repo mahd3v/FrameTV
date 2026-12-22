@@ -36,6 +36,8 @@ object TorrentStream {
         private set
     @Volatile var activeFile: File? = null
         private set
+    // اولین قطعه فایل ویدیویی؛ پلیر قبل از آماده شدن آن شروع نمی‌کند
+    @Volatile private var firstPiece: Int = -1
 
     private val generation = AtomicInteger(0)
     private val cleanup = Executors.newSingleThreadExecutor { r ->
@@ -78,8 +80,16 @@ object TorrentStream {
         session?.let { if (it.isRunning) return it }
         synchronized(sessionLock) {
             session?.let { if (it.isRunning) return it }
+            // سشن مرده قبلی باید متوقف شود؛ وگرنه نخ/سوکت نیتیوش نشت می‌کند
+            session?.let { old -> runCatching { old.stop() } }
+            session = null
             val sm = SessionManager()
-            sm.start()
+            try {
+                sm.start()
+            } catch (t: Throwable) {
+                runCatching { sm.stop() }
+                throw t
+            }
             runCatching {
                 val sp = SettingsPack()
                     .enableDht(true)          // DHT روشن
@@ -99,76 +109,163 @@ object TorrentStream {
     }
 
     /**
+     * حذف در پس‌زمینه، ولی اگر در این فاصله همان تورنت دوباره شروع شده باشد
+     * حذف قدیمی نباید تورنت تازه (همان infohash) را بکشد.
+     */
+    private fun removeAsync(h: TorrentHandle, magnet: String?) {
+        cleanup.execute {
+            if (magnet != null && activeMagnet == magnet && handle != null) return@execute
+            runCatching { session?.remove(h) }
+        }
+    }
+
+    /**
      * شروع استریم؛ روی نخ پس‌زمینه صدا زده شود (fetchMagnet بلاک‌کننده است).
      * اگر وسط کار stop() زده شود، null برمی‌گردد و چیزی نشت نمی‌کند.
      */
     fun start(context: Context, magnet0: String): File? {
+        // همان تورنت فعال است (مثلاً دانلود آفلاین و پخش هم‌زمان): از نو شروعش نکن
+        val runningFile = activeFile
+        if (magnet0 == activeMagnet && runningFile != null &&
+            handle?.let { runCatching { it.isValid }.getOrDefault(false) } == true) {
+            error = null
+            return runningFile
+        }
         val gen = generation.incrementAndGet()
         val magnet = enrichMagnet(magnet0)
         error = null
         activeMagnet = magnet0
         activeFile = null
-        // تورنت قبلی (اگر مانده) بدون بلاک کردن حذف شود
-        handle?.let { old -> cleanup.execute { runCatching { session?.remove(old) } } }
+        firstPiece = -1
+        // تورنت قبلی همین‌جا (نخ پس‌زمینه‌ایم) حذف شود تا حذفِ دیررس، تورنت تازه
+        // با همان infohash را نکشد
+        handle?.let { old -> runCatching { session?.remove(old) } }
         handle = null
+        var th: TorrentHandle? = null
         return try {
-            val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "movies").apply { mkdirs() }
+            val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "movies")
+                .apply { mkdirs() }
             val sm = ensureSession()
             // متادیتای مگنت: حداکثر ۶۰ ثانیه
             val data = sm.fetchMagnet(magnet, 60)
             if (gen != generation.get()) return null // کاربر برگشته؛ نتیجه دور انداخته شود
             if (data == null) {
-                error = "به تورنت وصل نشد؛ سیدر این منبع کم است یا اینترنت ضعیف است. منبع دیگری را امتحان کن."
+                if (gen == generation.get()) {
+                    error = "به تورنت وصل نشد؛ سیدر این منبع کم است یا اینترنت ضعیف است. منبع دیگری را امتحان کن."
+                    activeMagnet = null
+                }
                 return null
             }
             val info = TorrentInfo(data)
             sm.download(info, dir)
             var h: TorrentHandle? = null
-            repeat(50) {
-                if (gen != generation.get()) return@repeat
+            var tries = 0
+            while (tries < 50) {
+                if (gen != generation.get()) break
                 h = sm.find(info.infoHash())
-                if (h != null && h!!.isValid) return@repeat
+                if (h != null && h.isValid) break
                 Thread.sleep(200)
+                tries++
             }
-            val th = h
+            th = h
             if (gen != generation.get()) {
                 // وسط کار لغو شد: تورنت تازه را حذف کن تا پخش بعدی آزاد باشد
-                if (th != null) cleanup.execute { runCatching { sm.remove(th) } }
+                th?.let { removeAsync(it, magnet0) }
                 return null
             }
-            if (th == null) { error = "تورنت شروع نشد؛ دوباره تلاش کن."; return null }
-            handle = th
-            runCatching { th.forceReannounce(); th.forceDHTAnnounce() }
+            if (th == null || !th.isValid) {
+                th?.let { runCatching { sm.remove(it) } }
+                error = "تورنت شروع نشد؛ دوباره تلاش کن."
+                activeMagnet = null
+                return null
+            }
+            val torrent: TorrentHandle = th
             // بزرگ‌ترین فایل ویدیویی
             val storage = info.files()
             var best = -1; var bestSize = 0L
             for (i in 0 until storage.numFiles()) {
-                val p = storage.filePath(i).lowercase()
-                if (p.endsWith(".mp4") || p.endsWith(".mkv") || p.endsWith(".avi") || p.endsWith(".webm")) {
+                val path = storage.filePath(i).lowercase()
+                if (path.endsWith(".mp4") || path.endsWith(".mkv") ||
+                    path.endsWith(".avi") || path.endsWith(".webm")) {
                     val sz = storage.fileSize(i)
                     if (sz > bestSize) { bestSize = sz; best = i }
                 }
             }
-            if (best < 0) { error = "فایل ویدیویی داخل این تورنت نیست؛ منبع دیگری را امتحان کن."; return null }
-            // دانلود ترتیبی عملی: فقط فایل ویدیویی، قطعه‌های اول بالاترین اولویت و ددلاین
+            if (best < 0) {
+                // تورنت بدون ویدیو نباید در پس‌زمینه به دانلود ادامه دهد
+                runCatching { sm.remove(torrent) }
+                if (gen == generation.get()) {
+                    error = "فایل ویدیویی داخل این تورنت نیست؛ منبع دیگری را امتحان کن."
+                    activeMagnet = null
+                }
+                return null
+            }
+            val outFile = File(dir, storage.filePath(best))
+            // مسیر داخل تورنت نباید از پوشه دانلود بیرون بزند
+            if (!outFile.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
+                runCatching { sm.remove(torrent) }
+                if (gen == generation.get()) {
+                    error = "مسیر فایل این تورنت معتبر نیست؛ منبع دیگری را امتحان کن."
+                    activeMagnet = null
+                }
+                return null
+            }
+            if (gen != generation.get()) {
+                removeAsync(torrent, magnet0)
+                return null
+            }
+            handle = torrent
+            runCatching { torrent.forceReannounce(); torrent.forceDHTAnnounce() }
+            // فقط فایل ویدیویی دانلود شود. اولویت قطعه‌ها فقط برای بازه همان فایل
+            // تنظیم می‌شود؛ قبلاً همه قطعه‌ها NORMAL می‌شدند و فایل‌های IGNORE
+            // (نمونه/زیرنویس/فایل اضافه) هم دانلود می‌شدند.
             runCatching {
                 val prio = Array(storage.numFiles()) { Priority.IGNORE }
                 prio[best] = Priority.SEVEN
-                th.prioritizeFiles(prio)
-                val pieces = info.numPieces()
-                val pp = Array(pieces) { Priority.NORMAL }
-                val head = minOf(pieces, maxOf(20, pieces / 10))
-                for (i in 0 until head) pp[i] = Priority.SEVEN
-                // قطعه‌های پایانی هم برای ایندکس MP4/MKV لازم‌اند
-                for (i in maxOf(0, pieces - 5) until pieces) pp[i] = Priority.SEVEN
-                th.prioritizePieces(pp)
-                for (i in 0 until minOf(head, 30)) runCatching { th.setPieceDeadline(i, i * 100) }
+                torrent.prioritizeFiles(prio)
+                val pieceLen = info.pieceLength().coerceAtLeast(1)
+                val first = (storage.fileOffset(best) / pieceLen).toInt()
+                val last = ((storage.fileOffset(best) + bestSize - 1) / pieceLen).toInt()
+                    .coerceAtMost(info.numPieces() - 1)
+                firstPiece = first
+                val filePieces = (last - first + 1).coerceAtLeast(1)
+                val head = minOf(filePieces, maxOf(20, filePieces / 10))
+                for (i in first until first + head) torrent.piecePriority(i, Priority.SEVEN)
+                // قطعه‌های پایانی فایل هم برای ایندکس MP4/MKV لازم‌اند
+                for (i in maxOf(first, last - 4)..last) torrent.piecePriority(i, Priority.SEVEN)
+                for (i in 0 until minOf(head, 30))
+                    runCatching { torrent.setPieceDeadline(first + i, i * 100) }
             }
-            File(dir, storage.filePath(best)).also { activeFile = it }
+            if (gen != generation.get()) {
+                // stop وسط کار زده شده؛ فایل آماده تحویل داده نمی‌شود
+                if (handle === torrent) handle = null
+                removeAsync(torrent, magnet0)
+                return null
+            }
+            activeFile = outFile
+            outFile
         } catch (t: Throwable) {
-            if (gen == generation.get()) error = t.message ?: t.javaClass.simpleName
+            if (t is InterruptedException) Thread.currentThread().interrupt()
+            // تورنت نیمه‌کاره نباید بعد از خطا به دانلود ادامه دهد
+            th?.let { h ->
+                if (handle === h) handle = null
+                removeAsync(h, magnet0)
+            }
+            if (gen == generation.get()) {
+                error = t.message ?: t.javaClass.simpleName
+                activeMagnet = null
+                activeFile = null
+            }
             null
         }
+    }
+
+    /** اولین قطعه فایل ویدیویی رسیده است؟ (فایل sparse قبل از رسیدن داده هم حجم کامل دارد) */
+    fun firstPieceReady(): Boolean {
+        val h = handle ?: return false
+        val piece = firstPiece
+        if (piece < 0) return true
+        return runCatching { h.havePiece(piece) }.getOrDefault(false)
     }
 
     fun stats(): TorrentStats {
@@ -191,10 +288,12 @@ object TorrentStream {
     fun stop() {
         generation.incrementAndGet()
         val old = handle
+        val oldMagnet = activeMagnet
         handle = null
         activeMagnet = null
         activeFile = null
-        if (old != null) cleanup.execute { runCatching { session?.remove(old) } }
+        firstPiece = -1
+        if (old != null) removeAsync(old, oldMagnet)
     }
 
     /** اگر همین تورنت در حال دانلود آفلاین است، متوقفش نکن */

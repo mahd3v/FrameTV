@@ -80,9 +80,9 @@ private fun tvQualityRank(q: String): Int = when {
 private fun tvSourceKey(s: Source?) = s?.url?.ifBlank { s.magnet } ?: ""
 
 /**
- * پلیر تلویزیون فریم ۱٫۱ — هم‌سطح پلیر گوشی، سازگار با ریموت:
+ * پلیر تلویزیون فریم ۲٫۰ — هم‌سطح پلیر گوشی، سازگار با ریموت:
  * نوار کنترل فوکوس‌پذیر (پخش/توقف، ±۱۰ ثانیه، نوار پخش با اسکراب D-pad،
- * ردیف دکمه‌ها)، پنل کیفیت/منبع، زیرنویس (داخلی + OpenSubtitles فارسی)،
+ * ردیف دکمه‌ها)، پنل کیفیت/منبع، زیرنویس (داخلی + فهرست زیرنویس فارسی)،
  * ترک صدا، سرعت، نسبت تصویر، قسمت بعدی، بافر بزرگ و سقوط خودکار به
  * منبع/کیفیت پایین‌تر هنگام گیرکردن. زیرنویس با رندر دستی cueها مثل گوشی.
  */
@@ -105,6 +105,10 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     var failed by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("در حال آماده‌سازی پخش…") }
     var note by remember { mutableStateOf<String?>(null) }
+    // نشانگر ±۱۰ ثانیه: جلو سمت راست، عقب سمت چپ، محو خودکار؛
+    // با هر بار زدن دوباره، تایمر محو از اول شروع می‌شود و گیر نمی‌کند
+    var seekHint by remember { mutableStateOf<Int?>(null) }
+    var seekHintTick by remember { mutableIntStateOf(0) }
     var errorRetries by remember { mutableIntStateOf(0) }
     var playbackErrorAt by remember { mutableLongStateOf(0L) }
     var loadGeneration by remember { mutableIntStateOf(0) }
@@ -157,7 +161,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(
                 DefaultHttpDataSource.Factory()
-                    .setUserAgent("FrameTV/1.2 Android")
+                    .setUserAgent("FrameTV/2.0 Android")
                     .setConnectTimeoutMs(15_000)
                     .setReadTimeoutMs(30_000)
                     .setAllowCrossProtocolRedirects(true)))
@@ -301,12 +305,12 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             var season = req.season
             var episode = req.episode + 1
             var sources = withContext(Dispatchers.IO) {
-                Api.episodeSources(req.movie, season, episode)
+                Api.episodeSources(req.movie, season, episode, Prefs.torrentEnabled(ctx))
             }
             if (sources.isEmpty()) {
                 season += 1; episode = 1
                 sources = withContext(Dispatchers.IO) {
-                    Api.episodeSources(req.movie, season, episode)
+                    Api.episodeSources(req.movie, season, episode, Prefs.torrentEnabled(ctx))
                 }
             }
             nextBusy = false
@@ -487,6 +491,9 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     LaunchedEffect(note) {
         if (note != null) { delay(4000); note = null }
     }
+    LaunchedEffect(seekHintTick) {
+        if (seekHint != null) { delay(900); seekHint = null }
+    }
     LaunchedEffect(panel) {
         if (panel != TvPanel.NONE) {
             delay(60)
@@ -510,6 +517,8 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         val target = (player.currentPosition + deltaMs).coerceIn(0, end.coerceAtLeast(0))
         player.seekTo(target)
         positionMs = target
+        seekHint = if (deltaMs >= 0) 10 else -10
+        seekHintTick++
         showControls = true
     }
 
@@ -603,6 +612,32 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color.Black.copy(alpha = 0.55f))
                         .padding(horizontal = 20.dp, vertical = 8.dp))
+            }
+        }
+
+        // نشانگر جلو/عقب: جهت صفحه راست‌به‌چپ است، پس جای فیزیکی با
+        // جهت LTR ثابت می‌شود تا +۱۰ همیشه سمت راست و −۱۰ سمت چپ باشد
+        seekHint?.let { hint ->
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Box(Modifier.fillMaxSize(),
+                    contentAlignment = if (hint > 0) Alignment.CenterEnd
+                        else Alignment.CenterStart) {
+                    Column(
+                        Modifier.padding(horizontal = 90.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .padding(horizontal = 34.dp, vertical = 26.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            if (hint > 0) Icons.Filled.Forward10
+                            else Icons.Filled.Replay10,
+                            null, tint = Color.White, modifier = Modifier.size(64.dp))
+                        Text(if (hint > 0) "+۱۰ ثانیه" else "−۱۰ ثانیه",
+                            color = Color.White, fontFamily = Vazir,
+                            fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                    }
+                }
             }
         }
 
@@ -992,7 +1027,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                             }
                             item {
                                 Spacer(Modifier.height(14.dp))
-                                Text("زیرنویس فارسی (OpenSubtitles)",
+                                Text("زیرنویس فارسی",
                                     color = Color.White, fontFamily = Vazir,
                                     fontWeight = FontWeight.Bold, fontSize = 20.sp)
                                 Spacer(Modifier.height(8.dp))

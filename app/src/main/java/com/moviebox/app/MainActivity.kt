@@ -6,7 +6,6 @@ import android.net.Uri
 import android.provider.Settings
 import android.os.Bundle
 import android.util.Base64
-import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -19,7 +18,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -46,7 +44,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -57,19 +54,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,8 +69,6 @@ val Red = Color(0xFFE50914)
 val Bg = Color(0xFF000000)
 val Card = Color(0xFF141414)
 val Vazir = FontFamily(Font(R.font.vazirmatn_regular), Font(R.font.vazirmatn_bold, FontWeight.Bold))
-
-const val ANIME_QUERY = "with_genres=16&with_original_language=ja&sort_by=popularity.desc&vote_count.gte=50"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -108,24 +95,70 @@ enum class TvTab { HOME, SEARCH, FAVORITES, ACCOUNT }
 fun TvApp() {
     val ctx = LocalContext.current
     var tab by remember { mutableStateOf(TvTab.HOME) }
-    var detail by remember { mutableStateOf<Movie?>(null) }
+    // پشته جزئیات: عنوان مرتبط روی عنوان قبلی باز می‌شود و برگشت به همان برمی‌گردد
+    var detailStack by remember { mutableStateOf<List<Movie>>(emptyList()) }
     var play by remember { mutableStateOf<PlayReq?>(null) }
     var showSplash by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) { delay(2300); showSplash = false }
 
+    // اسپلش: کش قدیمی آپدیت پاک و حالت اتصال (با/بدون فیلترشکن) سنجیده می‌شود؛
+    // حساب، علاقه‌مندی و ادامه تماشا دست نمی‌خورند.
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { runCatching { TvAccount.pullAndMerge(ctx) } }
+        val started = System.currentTimeMillis()
+        try {
+            withContext(Dispatchers.IO) {
+                CastCache.init(ctx)
+                FrameCache.clearIfUpdated(ctx)
+                Api.probeMode(Prefs.tmdbKey(ctx))
+                runCatching { TvAccount.pullAndMerge(ctx) }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { /* سنجش شبکه ناموفق نباید ورود را ببندد */ }
+        val wait = 2300 - (System.currentTimeMillis() - started)
+        if (wait > 0) delay(wait)
+        showSplash = false
+    }
+    // با تغییر شبکه حالت دوباره سنجیده می‌شود و خانه تازه می‌شود
+    var homeTick by remember { mutableStateOf(0) }
+    DisposableEffect(Unit) {
+        val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+            as android.net.ConnectivityManager
+        val probeGen = java.util.concurrent.atomic.AtomicInteger(0)
+        val scope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
+        fun reprobe() {
+            val gen = probeGen.incrementAndGet()
+            scope.launch {
+                val before = Api.iranMode
+                try {
+                    withContext(Dispatchers.IO) { Api.probeMode(Prefs.tmdbKey(ctx)) }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { return@launch }
+                if (gen == probeGen.get() && Api.iranMode != before) homeTick++
+            }
+        }
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) = reprobe()
+            override fun onLost(network: android.net.Network) = reprobe()
+        }
+        // registerDefaultNetworkCallback از API ۲۴ آمده؛ روی باکس قدیمی‌تر
+        // همان سنجش اول اسپلش کافی است و برنامه کرش نمی‌کند.
+        if (android.os.Build.VERSION.SDK_INT >= 24)
+            runCatching { cm.registerDefaultNetworkCallback(callback) }
+        onDispose {
+            if (android.os.Build.VERSION.SDK_INT >= 24)
+                runCatching { cm.unregisterNetworkCallback(callback) }
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
     when {
         play != null -> TvPlayer(play!!) { play = null }
-        detail != null -> {
-            BackHandler { detail = null }
-            DetailScreen(detail!!,
-                onBack = { detail = null },
+        detailStack.isNotEmpty() -> {
+            BackHandler { detailStack = detailStack.dropLast(1) }
+            DetailScreen(detailStack.last(),
+                onBack = { detailStack = detailStack.dropLast(1) },
                 onPlay = { play = it },
-                requireLogin = { detail = null; tab = TvTab.ACCOUNT })
+                open = { detailStack = detailStack + it })
         }
         else -> {
             BackHandler(enabled = tab != TvTab.HOME) { tab = TvTab.HOME }
@@ -133,11 +166,9 @@ fun TvApp() {
                 Sidebar(tab) { tab = it }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     when (tab) {
-                        TvTab.HOME -> HomeScreen { detail = it }
-                        TvTab.SEARCH -> SearchScreen { detail = it }
-                        TvTab.FAVORITES -> FavoritesScreen(
-                            open = { detail = it },
-                            requireLogin = { tab = TvTab.ACCOUNT })
+                        TvTab.HOME -> HomeScreen(homeTick) { detailStack = listOf(it) }
+                        TvTab.SEARCH -> SearchScreen { detailStack = listOf(it) }
+                        TvTab.FAVORITES -> FavoritesScreen { detailStack = listOf(it) }
                         TvTab.ACCOUNT -> AccountScreen()
                     }
                 }
@@ -249,13 +280,14 @@ fun TvButton(
                 Spacer(Modifier.width(9.dp))
             }
             Text(text, color = Color.White, fontFamily = Vazir,
-                fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1)
         }
     }
 }
 
 @Composable
-fun Poster(url: String, modifier: Modifier, contentScale: ContentScale = ContentScale.Crop) {
+fun Poster(url: String, modifier: Modifier, contentScale: ContentScale = ContentScale.Crop,
+           fallbackLetter: String = "F") {
     val ctx = LocalContext.current
     var bmp by remember(url) { mutableStateOf(ImageCache.peek(url)) }
     LaunchedEffect(url) {
@@ -264,7 +296,8 @@ fun Poster(url: String, modifier: Modifier, contentScale: ContentScale = Content
     }
     if (bmp != null) Image(bmp!!.asImageBitmap(), null, modifier, contentScale = contentScale)
     else Box(modifier.background(Color(0xFF1C1C20)), contentAlignment = Alignment.Center) {
-        Text("F", color = Red, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 34.sp)
+        Text(fallbackLetter.ifBlank { "F" }, color = Red, fontFamily = Vazir,
+            fontWeight = FontWeight.Bold, fontSize = 34.sp)
     }
 }
 
@@ -315,34 +348,185 @@ fun Sidebar(tab: TvTab, select: (TvTab) -> Unit) {
     }
 }
 
-// ---------- خانه ----------
+// ---------- کمک‌های متنی (همان گوشی) ----------
+
+fun faDigits(n: Int): String = n.toString().map { c ->
+    if (c.isDigit()) '۰' + (c - '0') else c
+}.joinToString("")
+
+/** نام قسمت از TMDB گاهی خودش «قسمت ۱» است؛ نام عمومی حذف می‌شود تا برچسب تکراری نشود. */
+fun cleanEpisodeName(ep: Episode): String {
+    var name = ep.name.trim()
+    if (name.isBlank()) return ""
+    val normalized = name.map { c ->
+        when (c) {
+            in '۰'..'۹' -> '0' + (c - '۰')
+            in '٠'..'٩' -> '0' + (c - '٠')
+            else -> c
+        }
+    }.joinToString("").lowercase().trim()
+    val generic = listOf(
+        Regex("""^(قسمت|episode|ep\.?|e)\s*[-:#]?\s*\d+$"""),
+        Regex("""^\d+\s*(قسمت|episode)$"""),
+        Regex("""^فصل\s*\d+\s*قسمت\s*\d+$"""),
+        Regex("""^season\s*\d+\s*episode\s*\d+$"""),
+        Regex("""^s\d+\s*e\d+$"""),
+        Regex("""^\d+$"""),
+    )
+    if (generic.any { it.matches(normalized) }) return ""
+    name = name.replace(Regex("""^(قسمت|Episode|Ep\.?)\s*[0-9۰-۹٠-٩]+\s*[:\-–]\s*""", RegexOption.IGNORE_CASE), "")
+    return name.trim()
+}
+
+fun episodeLabel(ep: Episode, withSeason: Boolean): String {
+    val base = if (withSeason) "فصل ${faDigits(ep.season)} قسمت ${faDigits(ep.number)}"
+        else "قسمت ${faDigits(ep.number)}"
+    val name = cleanEpisodeName(ep)
+    return if (name.isBlank()) base else "$base - $name"
+}
+
+/** خلاصه لینک‌های موجود: تعداد، کیفیت‌ها و دوبله/زیرنویس چسبیده فقط اگر واقعاً باشند. */
+fun sourceSummary(sources: List<Source>, loading: Boolean): String {
+    val direct = sources.filter { it.isDirect }
+    if (loading && direct.isEmpty()) return "در حال بررسی لینک‌ها…"
+    val parts = mutableListOf("${faDigits(direct.size)} لینک")
+    val qualities = direct.mapNotNull {
+        Regex("(2160|1440|1080|720|576|480|360)").find(it.quality)?.value?.toIntOrNull()
+    }.distinct().sorted()
+    if (qualities.isNotEmpty())
+        parts += qualities.joinToString("/") { faDigits(it) }
+    if (direct.any { it.quality.contains("دوبله") }) parts += "دوبله"
+    if (direct.any { it.quality.contains("زیرنویس چسبیده") }) parts += "زیرنویس چسبیده"
+    return parts.joinToString(" • ")
+}
+
+/** دیالوگ QR لینک برای اسکن با گوشی (اشتراک عنوان / دریافت اپ گوشی). */
+@Composable
+fun QrLinkDialog(title: String, link: String, hint: String, onClose: () -> Unit) {
+    val closeFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { delay(80); runCatching { closeFocus.requestFocus() } }
+    BackHandler { onClose() }
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.78f)),
+        contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.width(560.dp).clip(RoundedCornerShape(24.dp))
+                .background(Color(0xFF141418))
+                .border(1.dp, Color(0xFF2C2C33), RoundedCornerShape(24.dp))
+                .padding(horizontal = 44.dp, vertical = 36.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(title, color = Color.White, fontFamily = Vazir,
+                fontWeight = FontWeight.Bold, fontSize = 26.sp)
+            Spacer(Modifier.height(20.dp))
+            val qr = remember(link) { TvAccount.qrBitmapText(link) }
+            Box(
+                Modifier.size(300.dp).clip(RoundedCornerShape(18.dp))
+                    .background(Color.White).padding(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (qr != null) Image(qr.asImageBitmap(), "QR", Modifier.fillMaxSize())
+                else CircularProgressIndicator(color = Red)
+            }
+            Spacer(Modifier.height(18.dp))
+            Text(hint, color = Silver, fontFamily = Vazir, fontSize = 17.sp)
+            Spacer(Modifier.height(8.dp))
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(link, color = Color(0xFF8FE388), fontSize = 15.sp, maxLines = 2)
+            }
+            Spacer(Modifier.height(24.dp))
+            TvButton("بستن", Icons.Filled.Close, primary = true,
+                focusRequester = closeFocus) { onClose() }
+        }
+    }
+}
+
+// ---------- خانه تمیز: ردیف ثابت، انیمه سوم، بدون دکمه فیلتر بالای هوم ----------
 
 @Composable
-fun HomeScreen(open: (Movie) -> Unit) {
+fun HomeScreen(refreshTick: Int, open: (Movie) -> Unit) {
     val ctx = LocalContext.current
-    var rows by remember { mutableStateOf<List<Pair<String, List<Movie>>>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var continueList by remember { mutableStateOf(Library.continueList(ctx)) }
+    // اول کش: برگشت به خانه فوری است؛ کش حالت دیگر (با/بدون فیلترشکن) نشان داده نمی‌شود
+    val cached = remember(refreshTick) { FrameCache.loadHome(ctx) }
+    var rows by remember(refreshTick) {
+        val usable = cached?.takeIf { it.note == (if (Api.iranMode) "iran" else "tmdb") }
+        mutableStateOf(usable?.rows?.let { mergeFixedHomeRows(it, it) } ?: emptyList())
+    }
+    var loading by remember(refreshTick) { mutableStateOf(rows.isEmpty()) }
+    var reloadTick by remember { mutableStateOf(0) }
+    var continueList by remember(refreshTick) { mutableStateOf(Library.continueList(ctx)) }
 
-    LaunchedEffect(Unit) {
-        val key = Prefs.tmdbKey(ctx)
-        val fetched = withContext(Dispatchers.IO) {
-            kotlinx.coroutines.coroutineScope {
-                val defs = listOf(
-                    async { "ترند فیلم هفته" to Api.tmdbRow(key, "trending/movie/week") },
-                    async { "ترند سریال هفته" to Api.tmdbTvRow(key, "trending/tv/week") },
-                    async { "انیمه‌های محبوب" to Api.tmdbRowPage(key, "discover/tv", true, 1, ANIME_QUERY).first },
-                    async { "محبوب‌ترین فیلم‌ها" to Api.tmdbRow(key, "movie/popular") },
-                    async { "محبوب‌ترین سریال‌ها" to Api.tmdbTvRow(key, "tv/popular") },
-                    async { "بهترین امتیاز فیلم‌ها" to Api.tmdbRow(key, "movie/top_rated") },
-                    async { "بهترین امتیاز سریال‌ها" to Api.tmdbTvRow(key, "tv/top_rated") },
-                )
-                defs.map { it.await() }.filter { it.second.isNotEmpty() }
-            }
+    LaunchedEffect(refreshTick, reloadTick) {
+        // کش تازه با انیمه پر: شبکه صدا زده نمی‌شود (تلاش دوباره همیشه اجباری است)
+        if (reloadTick == 0 && cached != null &&
+            cached.note == (if (Api.iranMode) "iran" else "tmdb") &&
+            cached.rows.any { it.first == ANIME_ROW_TITLE && it.second.isNotEmpty() } &&
+            System.currentTimeMillis() - cached.at < FrameCache.HOME_FRESH_MS) {
+            loading = false; return@LaunchedEffect
         }
-        rows = fetched
-        loading = false
-        continueList = Library.continueList(ctx)
+        val previousRows = rows.ifEmpty { cached?.rows ?: emptyList() }
+        try {
+            withContext(Dispatchers.IO) {
+                val key = Prefs.tmdbKey(ctx)
+                // حالت بدون فیلترشکن: خانه از کاتالوگ دوم می‌آید
+                if (Api.iranMode) {
+                    val fallback = CCloud.catalogHome()
+                    if (fallback.any { it.second.isNotEmpty() }) {
+                        rows = fallback
+                        FrameCache.saveHome(ctx, fallback, "iran")
+                        return@withContext
+                    }
+                }
+                if (key.isNotBlank() && !Api.iranMode) {
+                    suspend fun fetchAnime(): List<Movie> {
+                        val queries = listOf(ANIME_QUERY, ANIME_QUERY, ANIME_FALLBACK_QUERY)
+                        for ((attempt, query) in queries.withIndex()) {
+                            val result = Api.tmdbRowPage(key, "discover/tv", true, 1, query).first
+                            if (result.isNotEmpty()) return result
+                            if (attempt < queries.lastIndex) delay(700)
+                        }
+                        return emptyList()
+                    }
+                    val fresh = coroutineScope {
+                        listOf(
+                            async { "ترند فیلم هفته" to Api.tmdbRow(key, "trending/movie/week") },
+                            async { "ترند سریال هفته" to Api.tmdbTvRow(key, "trending/tv/week") },
+                            async { ANIME_ROW_TITLE to fetchAnime() },
+                            async { "محبوب‌ترین فیلم‌ها" to Api.tmdbRow(key, "movie/popular") },
+                            async { "محبوب‌ترین سریال‌ها" to Api.tmdbTvRow(key, "tv/popular") },
+                            async { "بهترین امتیاز فیلم‌ها" to Api.tmdbRow(key, "movie/top_rated") },
+                            async { "بهترین امتیاز سریال‌ها" to Api.tmdbTvRow(key, "tv/top_rated") },
+                        ).awaitAll()
+                    }
+                    if (fresh.any { it.second.isNotEmpty() }) {
+                        val merged = mergeFixedHomeRows(fresh, previousRows)
+                        rows = merged
+                        FrameCache.saveHome(ctx, merged.filter { it.second.isNotEmpty() }, "tmdb")
+                        return@withContext
+                    }
+                }
+                val ytsRows = coroutineScope {
+                    listOf(
+                        async { "پردانلودترین‌ها" to Api.ytsRow("download_count") },
+                        async { "بهترین امتیازها" to Api.ytsRow("rating") },
+                        async { "محبوب‌ترین‌ها" to Api.ytsRow("like_count") },
+                        async { "تازه‌ترین‌ها" to Api.ytsRow("date_added") },
+                    ).awaitAll()
+                }
+                if (ytsRows.any { it.second.isNotEmpty() }) {
+                    val cachedAnime = previousRows.filter { it.first == ANIME_ROW_TITLE }
+                    val merged = mergeFixedHomeRows(ytsRows, cachedAnime)
+                    rows = merged
+                    FrameCache.saveHome(ctx, merged.filter { it.second.isNotEmpty() }, "tmdb")
+                } else if (rows.isEmpty()) {
+                    rows = mergeFixedHomeRows(emptyList(), previousRows)
+                }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { /* کش روی صفحه می‌ماند */ }
+        finally {
+            loading = false
+            continueList = Library.continueList(ctx)
+        }
     }
 
     if (loading && rows.isEmpty()) {
@@ -357,7 +541,19 @@ fun HomeScreen(open: (Movie) -> Unit) {
         return
     }
 
-    val hero = rows.firstOrNull()?.second?.firstOrNull()
+    // عنوان‌های غیرفیلم (آموزش زبان/به‌روزرسانی و مانند آن) حتی از کش قدیمی هم نیایند
+    val displayRows = rows.map { (t, movies) -> t to movies.filterNot { CCloud.isJunk(it) } }
+    val hero = displayRows.firstOrNull { it.second.isNotEmpty() }?.second?.firstOrNull()
+
+    LaunchedEffect(rows) {
+        if (rows.isNotEmpty()) {
+            delay(2500)
+            withContext(Dispatchers.IO) {
+                ImageCache.prefetch(ctx, rows.flatMap { r -> r.second.take(10).map { it.poster } })
+            }
+        }
+    }
+
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 36.dp),
@@ -371,19 +567,40 @@ fun HomeScreen(open: (Movie) -> Unit) {
                     contentPadding = PaddingValues(horizontal = 44.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    items(continueList) { e -> PosterCard(e.movie) { open(e.movie) } }
+                    items(continueList, key = { it.movie.id + it.epLabel }) { e ->
+                        PosterCard(e.movie, subtitle = e.epLabel) { open(e.movie) }
+                    }
                 }
             }
         }
-        items(rows) { (title, movies) ->
+        items(displayRows.filter { it.second.isNotEmpty() || it.first == ANIME_ROW_TITLE },
+            key = { it.first }) { (title, movies) ->
             Column {
                 RowTitle(title)
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 44.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    items(movies) { m -> PosterCard(m) { open(m) } }
+                if (movies.isEmpty()) {
+                    // جای ثابت انیمه حذف نمی‌شود؛ تلاش دوباره با ریموت
+                    Box(Modifier.padding(horizontal = 44.dp, vertical = 8.dp)) {
+                        TvButton("انیمه‌ها نیامد؛ برای تلاش دوباره بزن",
+                            Icons.Filled.Refresh) { reloadTick++ }
+                    }
+                } else {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 44.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        items(movies, key = { it.id + it.isTv }) { m ->
+                            PosterCard(m) { open(m) }
+                        }
+                    }
                 }
+            }
+        }
+        if (displayRows.all { it.second.isEmpty() }) item {
+            Column(Modifier.padding(horizontal = 44.dp, vertical = 20.dp)) {
+                Text("چیزی بارگذاری نشد؛ اینترنت تلویزیون را چک کن.",
+                    color = Silver, fontFamily = Vazir, fontSize = 20.sp)
+                Spacer(Modifier.height(16.dp))
+                TvButton("تلاش دوباره", Icons.Filled.Refresh, primary = true) { reloadTick++ }
             }
         }
     }
@@ -391,8 +608,11 @@ fun HomeScreen(open: (Movie) -> Unit) {
 
 @Composable
 fun RowTitle(title: String) {
-    Text(title, color = Color.White, fontFamily = Vazir, fontWeight = FontWeight.Bold,
-        fontSize = 24.sp, modifier = Modifier.padding(horizontal = 44.dp, vertical = 4.dp))
+    Column(Modifier.padding(horizontal = 44.dp, vertical = 4.dp)) {
+        Text(title, color = Color.White, fontFamily = Vazir, fontWeight = FontWeight.Bold,
+            fontSize = 24.sp)
+        Box(Modifier.padding(top = 5.dp).width(52.dp).height(3.dp).background(Red))
+    }
 }
 
 @Composable
@@ -414,13 +634,14 @@ fun Hero(movie: Movie, onClick: () -> Unit) {
             Text(
                 listOf(
                     if (movie.isTv) "سریال" else "فیلم",
-                    if (movie.year > 0) movie.year.toString() else "",
+                    if (movie.year > 0) faDigits(movie.year) else "",
                     if (movie.rating > 0) "★ %.1f".format(movie.rating) else "",
                 ).filter { it.isNotBlank() }.joinToString("  •  "),
                 color = Silver, fontFamily = Vazir, fontSize = 19.sp)
-            if (movie.overview.isNotBlank()) {
+            val overview = remember(movie.id, movie.overview) { Api.cleanOverview(movie.overview) }
+            if (overview.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
-                Text(movie.overview, color = Color(0xFFD6D6DB), fontFamily = Vazir,
+                Text(overview, color = Color(0xFFD6D6DB), fontFamily = Vazir,
                     fontSize = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     lineHeight = 27.sp)
             }
@@ -431,7 +652,7 @@ fun Hero(movie: Movie, onClick: () -> Unit) {
 }
 
 @Composable
-fun PosterCard(movie: Movie, onClick: () -> Unit) {
+fun PosterCard(movie: Movie, subtitle: String = "", onClick: () -> Unit) {
     TvFocusable(Modifier.width(168.dp), onClick = onClick) { focused ->
         Column(Modifier.background(Card, RoundedCornerShape(12.dp))) {
             Poster(movie.poster, Modifier.width(168.dp).height(252.dp))
@@ -441,10 +662,12 @@ fun PosterCard(movie: Movie, onClick: () -> Unit) {
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     listOf(
-                        if (movie.year > 0) movie.year.toString() else "",
+                        subtitle,
+                        if (movie.year > 0) faDigits(movie.year) else "",
                         if (movie.rating > 0) "★ %.1f".format(movie.rating) else "",
                     ).filter { it.isNotBlank() }.joinToString("  •  "),
-                    color = Silver, fontFamily = Vazir, fontSize = 14.sp)
+                    color = Silver, fontFamily = Vazir, fontSize = 14.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -467,7 +690,22 @@ fun SearchScreen(open: (Movie) -> Unit) {
         busy = true; searched = true
         scope.launch {
             results = withContext(Dispatchers.IO) {
-                Api.tmdbSearchAll(Prefs.tmdbKey(ctx), q)
+                // حالت بدون فیلترشکن: جستجو از کاتالوگ دوم؛ وگرنه جستجوی جامع گوشی
+                if (Api.iranMode) {
+                    val iran = CCloud.catalogSearch(q)
+                    if (iran.isNotEmpty()) return@withContext iran.filterNot { CCloud.isJunk(it) }
+                }
+                val key = Prefs.tmdbKey(ctx)
+                val tmdb = Api.tmdbSearchAll(key, q)
+                val catalog = Api.persianCatalogSearch(key, q)
+                val yts = Api.ytsSearch(q)
+                val seen = mutableSetOf<String>()
+                val out = mutableListOf<Movie>()
+                for (m in tmdb + catalog + yts) {
+                    val k = "${m.isTv}:${m.title.lowercase()}:${m.year}"
+                    if (seen.add(k) && !CCloud.isJunk(m)) out += m
+                }
+                out
             }
             busy = false
         }
@@ -532,7 +770,7 @@ fun SearchScreen(open: (Movie) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     contentPadding = PaddingValues(6.dp),
                 ) {
-                    items(results) { m -> PosterCard(m) { open(m) } }
+                    items(results, key = { it.id + it.isTv }) { m -> PosterCard(m) { open(m) } }
                 }
                 searched -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("چیزی پیدا نشد", color = Silver, fontFamily = Vazir, fontSize = 21.sp)
@@ -546,10 +784,10 @@ fun SearchScreen(open: (Movie) -> Unit) {
     }
 }
 
-// ---------- علاقه‌مندی‌ها ----------
+// ---------- علاقه‌مندی‌ها (محلی برای همه؛ با اتصال گوشی همگام می‌شود) ----------
 
 @Composable
-fun FavoritesScreen(open: (Movie) -> Unit, requireLogin: () -> Unit) {
+fun FavoritesScreen(open: (Movie) -> Unit) {
     val ctx = LocalContext.current
     var favorites by remember { mutableStateOf(Library.favorites(ctx)) }
     LaunchedEffect(Unit) {
@@ -559,326 +797,21 @@ fun FavoritesScreen(open: (Movie) -> Unit, requireLogin: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(40.dp)) {
         Text("علاقه‌مندی‌های من", color = Color.White, fontFamily = Vazir,
             fontWeight = FontWeight.Bold, fontSize = 30.sp)
+        Spacer(Modifier.height(10.dp))
+        if (!TvAccount.isLoggedIn(ctx))
+            Text("این فهرست روی همین تلویزیون ذخیره می‌شود؛ برای همگام‌سازی با گوشی از «فریم من» وصل شو.",
+                color = Silver, fontFamily = Vazir, fontSize = 17.sp)
         Spacer(Modifier.height(22.dp))
-        when {
-            !TvAccount.isLoggedIn(ctx) -> Column {
-                Text("برای علاقه‌مندی باید وارد حسابت شوی.",
-                    color = Silver, fontFamily = Vazir, fontSize = 20.sp)
-                Spacer(Modifier.height(18.dp))
-                TvButton("ورود با کد تلویزیون", Icons.Filled.Person, primary = true) { requireLogin() }
-            }
-            favorites.isEmpty() -> Text("هنوز چیزی به علاقه‌مندی‌ها اضافه نکرده‌ای.",
+        if (favorites.isEmpty())
+            Text("هنوز چیزی به علاقه‌مندی‌ها اضافه نکرده‌ای؛ در صفحه هر عنوان روی بوکمارک بزن.",
                 color = Silver, fontFamily = Vazir, fontSize = 20.sp)
-            else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(176.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                contentPadding = PaddingValues(6.dp),
-            ) {
-                items(favorites) { m -> PosterCard(m) { open(m) } }
-            }
-        }
-    }
-}
-
-// ---------- جزئیات ----------
-
-@Composable
-fun DetailScreen(movie0: Movie, onBack: () -> Unit, onPlay: (PlayReq) -> Unit,
-                 requireLogin: () -> Unit) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var movie by remember(movie0.id) { mutableStateOf(movie0) }
-    var seasons by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var season by remember { mutableStateOf(1) }
-    var episodes by remember { mutableStateOf<List<Episode>>(emptyList()) }
-    var sources by remember { mutableStateOf<List<Source>>(emptyList()) }
-    var sourceBox by remember { mutableStateOf<String?>(null) } // iran | torrent
-    var sourceLabel by remember { mutableStateOf("") }
-    var epSeason by remember { mutableStateOf(0) }
-    var epNumber by remember { mutableStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
-    var fav by remember { mutableStateOf(Library.isFavorite(ctx, movie0)) }
-    val playFocus = remember { FocusRequester() }
-
-    LaunchedEffect(movie0.id) {
-        loading = true
-        val key = Prefs.tmdbKey(ctx)
-        if (movie0.isTv) {
-            val (full, ss) = withContext(Dispatchers.IO) { Api.tmdbTvDetail(key, movie0) }
-            movie = full; seasons = ss; season = ss.firstOrNull() ?: 1
-            episodes = withContext(Dispatchers.IO) { Api.tmdbEpisodes(key, full, season) }
-        } else {
-            val full = withContext(Dispatchers.IO) { Api.tmdbDetail(key, movie0) }
-            movie = full
-            sources = withContext(Dispatchers.IO) {
-                kotlinx.coroutines.coroutineScope {
-                    val a = async { Api.builtInStreams(full.imdb, false) }
-                    val b = async { Api.apibay("${full.title} ${full.year}") }
-                    (a.await() + b.await())
-                        .distinctBy { it.url.ifBlank { it.magnet.substringBefore("&dn") } }
-                        .sortedWith(compareByDescending<Source> { it.isDirect }
-                            .thenByDescending { it.seeds })
-                }
-            }
-            sourceLabel = "پخش آنلاین"
-        }
-        fav = Library.isFavorite(ctx, movie)
-        loading = false
-        runCatching { playFocus.requestFocus() }
-    }
-
-    fun loadEpisodes(s: Int) {
-        season = s
-        scope.launch {
-            episodes = withContext(Dispatchers.IO) {
-                Api.tmdbEpisodes(Prefs.tmdbKey(ctx), movie, s)
-            }
-        }
-    }
-
-    fun loadEpisodeSources(ep: Episode) {
-        epSeason = ep.season; epNumber = ep.number
-        sourceLabel = "فصل ${ep.season} قسمت ${ep.number}"
-        sources = emptyList(); sourceBox = null; loading = true
-        scope.launch {
-            sources = withContext(Dispatchers.IO) {
-                Api.episodeSources(movie, ep.season, ep.number)
-            }
-            loading = false
-        }
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        Poster(movie.backdrop.ifBlank { movie.poster }, Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().background(
-            Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.95f),
-                Color.Black.copy(alpha = 0.55f), Color.Transparent))))
-        Box(Modifier.fillMaxSize().background(
-            Brush.verticalGradient(listOf(Color.Transparent, Bg))))
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 52.dp, vertical = 38.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        else LazyVerticalGrid(
+            columns = GridCells.Adaptive(176.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(6.dp),
         ) {
-            item {
-                TvButton("برگشت", Icons.Filled.ArrowForward) { onBack() }
-                Spacer(Modifier.height(22.dp))
-                Text(movie.title, color = Color.White, fontFamily = Vazir,
-                    fontWeight = FontWeight.Bold, fontSize = 42.sp, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis, lineHeight = 56.sp)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    listOf(
-                        if (movie.isTv) "سریال" else "فیلم",
-                        if (movie.year > 0) movie.year.toString() else "",
-                        if (movie.rating > 0) "★ %.1f".format(movie.rating) else "",
-                        movie.genres.take(3).joinToString("، "),
-                    ).filter { it.isNotBlank() }.joinToString("  •  "),
-                    color = Silver, fontFamily = Vazir, fontSize = 19.sp)
-                if (movie.overview.isNotBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(movie.overview, color = Color(0xFFE0E0E6), fontFamily = Vazir,
-                        fontSize = 18.sp, lineHeight = 30.sp,
-                        modifier = Modifier.widthIn(max = 900.dp))
-                }
-                Spacer(Modifier.height(20.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    val first = sources.firstOrNull()
-                    TvButton(
-                        when {
-                            loading -> "در حال آماده‌سازی…"
-                            movie.isTv && first == null -> "قسمت را انتخاب کن"
-                            first == null -> "منبعی پیدا نشد"
-                            else -> "پخش ${first.quality}"
-                        },
-                        Icons.Filled.PlayArrow, primary = true, focusRequester = playFocus,
-                    ) {
-                        if (first != null) onPlay(PlayReq(movie, first,
-                            epLabel = sourceLabel, season = epSeason, episode = epNumber,
-                            sources = sources))
-                    }
-                    TvButton(
-                        if (fav) "در علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی",
-                        if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    ) {
-                        if (!TvAccount.isLoggedIn(ctx)) requireLogin()
-                        else {
-                            fav = Library.toggleFavorite(ctx, movie)
-                            TvAccount.syncSoon(ctx)
-                        }
-                    }
-                }
-            }
-
-            if (movie.isTv && seasons.isNotEmpty()) {
-                item {
-                    Spacer(Modifier.height(10.dp))
-                    Text("فصل‌ها", color = Color.White, fontFamily = Vazir,
-                        fontWeight = FontWeight.Bold, fontSize = 23.sp)
-                    Spacer(Modifier.height(10.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(seasons) { s ->
-                            TvButton("فصل $s", primary = s == season) { loadEpisodes(s) }
-                        }
-                    }
-                }
-                items(episodes) { ep ->
-                    TvFocusable(Modifier.widthIn(max = 980.dp), onClick = { loadEpisodeSources(ep) }) { focused ->
-                        Row(
-                            Modifier.fillMaxWidth().background(
-                                if (focused) Color(0xFF232328) else Color(0xCC141418),
-                                RoundedCornerShape(12.dp)).padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("${ep.number}", color = Red, fontFamily = Vazir,
-                                fontWeight = FontWeight.Bold, fontSize = 26.sp,
-                                modifier = Modifier.width(52.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(ep.name.ifBlank { "قسمت ${ep.number}" },
-                                    color = Color.White, fontFamily = Vazir,
-                                    fontWeight = FontWeight.Bold, fontSize = 19.sp,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (ep.overview.isNotBlank())
-                                    Text(ep.overview, color = Silver, fontFamily = Vazir,
-                                        fontSize = 15.sp, maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis, lineHeight = 23.sp)
-                            }
-                            Icon(Icons.Filled.PlayArrow, null, tint = Color.White,
-                                modifier = Modifier.size(28.dp))
-                        }
-                    }
-                }
-            }
-
-            if (sources.isNotEmpty()) {
-                val iranSources = sources.filter { it.isDirect }
-                val torrentSources = sources.filter { !it.isDirect }
-                item {
-                    Spacer(Modifier.height(10.dp))
-                    Text("پخش" + if (sourceLabel.isNotBlank()) " — $sourceLabel" else "",
-                        color = Color.White, fontFamily = Vazir,
-                        fontWeight = FontWeight.Bold, fontSize = 23.sp)
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        // باکس ایران: فقط منبع‌های مستقیم فارسی (دوبله/زیرنویس)، فقط پخش
-                        TvFocusable(Modifier.width(460.dp), onClick = {
-                            sourceBox = if (sourceBox == "iran") null else "iran"
-                        }) { focused ->
-                            Row(
-                                Modifier.fillMaxWidth().background(
-                                    if (focused || sourceBox == "iran")
-                                        Color(0xFF3A0D10) else Color(0xCC141418),
-                                    RoundedCornerShape(14.dp)).padding(20.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Filled.PlayCircle, null, tint = Red,
-                                    modifier = Modifier.size(40.dp))
-                                Spacer(Modifier.width(16.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text("باکس ایران", color = Color.White,
-                                        fontFamily = Vazir, fontWeight = FontWeight.Bold,
-                                        fontSize = 24.sp)
-                                    Text(
-                                        if (iranSources.isEmpty())
-                                            "منبع مستقیم فارسی نیست"
-                                        else "پخش مستقیم دوبله/زیرنویس • ${iranSources.size} کیفیت",
-                                        color = Silver, fontFamily = Vazir, fontSize = 16.sp)
-                                }
-                                Icon(
-                                    if (sourceBox == "iran") Icons.Filled.ExpandLess
-                                    else Icons.Filled.ExpandMore,
-                                    null, tint = Color.White,
-                                    modifier = Modifier.size(30.dp))
-                            }
-                        }
-                        // باکس تورنت: فقط منبع‌های تورنت، فقط پخش
-                        TvFocusable(Modifier.width(460.dp), onClick = {
-                            sourceBox = if (sourceBox == "torrent") null else "torrent"
-                        }) { focused ->
-                            Row(
-                                Modifier.fillMaxWidth().background(
-                                    if (focused || sourceBox == "torrent")
-                                        Color(0xFF232328) else Color(0xCC141418),
-                                    RoundedCornerShape(14.dp)).padding(20.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Filled.Hub, null, tint = Silver,
-                                    modifier = Modifier.size(40.dp))
-                                Spacer(Modifier.width(16.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text("باکس تورنت", color = Color.White,
-                                        fontFamily = Vazir, fontWeight = FontWeight.Bold,
-                                        fontSize = 24.sp)
-                                    Text(
-                                        if (torrentSources.isEmpty())
-                                            "منبع تورنت نیست"
-                                        else "پخش از تورنت • ${torrentSources.size} کیفیت",
-                                        color = Silver, fontFamily = Vazir, fontSize = 16.sp)
-                                }
-                                Icon(
-                                    if (sourceBox == "torrent") Icons.Filled.ExpandLess
-                                    else Icons.Filled.ExpandMore,
-                                    null, tint = Color.White,
-                                    modifier = Modifier.size(30.dp))
-                            }
-                        }
-                    }
-                }
-                val boxSources = when (sourceBox) {
-                    "iran" -> iranSources
-                    "torrent" -> torrentSources
-                    else -> emptyList()
-                }
-                if (sourceBox != null && boxSources.isEmpty()) item {
-                    Text(
-                        if (sourceBox == "iran")
-                            "برای این عنوان منبع مستقیم فارسی پیدا نشد؛ باکس تورنت را امتحان کن."
-                        else "برای این عنوان منبع تورنت پیدا نشد؛ باکس ایران را امتحان کن.",
-                        color = Silver, fontFamily = Vazir, fontSize = 18.sp,
-                        modifier = Modifier.padding(vertical = 8.dp))
-                }
-                items(boxSources.take(30)) { src ->
-                    TvFocusable(Modifier.widthIn(max = 980.dp), onClick = {
-                        onPlay(PlayReq(movie, src, epLabel = sourceLabel,
-                            season = epSeason, episode = epNumber, sources = sources))
-                    }) { focused ->
-                        Row(
-                            Modifier.fillMaxWidth().background(
-                                if (focused) Color(0xFF232328) else Color(0xCC141418),
-                                RoundedCornerShape(12.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, null, tint = Red,
-                                modifier = Modifier.size(26.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    (if (src.isDirect) "پخش مستقیم" else "تورنت") +
-                                        "  •  ${src.quality}",
-                                    color = Color.White, fontFamily = Vazir,
-                                    fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                Text(src.name, color = Silver, fontFamily = Vazir,
-                                    fontSize = 14.sp, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis)
-                            }
-                            Text(
-                                listOf(src.size,
-                                    if (!src.isDirect && src.seeds > 0) "سیدر ${src.seeds}" else "")
-                                    .filter { it.isNotBlank() }.joinToString("  •  "),
-                                color = Silver, fontFamily = Vazir, fontSize = 15.sp)
-                        }
-                    }
-                }
-            }
-            if (loading) item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(color = Red, modifier = Modifier.size(26.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("در حال گرفتن منبع‌ها…", color = Silver,
-                        fontFamily = Vazir, fontSize = 17.sp)
-                }
-            }
+            items(favorites, key = { it.id + it.isTv }) { m -> PosterCard(m) { open(m) } }
         }
     }
 }
@@ -897,6 +830,8 @@ fun AccountScreen() {
     var updateChecking by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableStateOf<Int?>(null) }
     var updateMsg by remember { mutableStateOf<String?>(null) }
+    var torrentOn by remember { mutableStateOf(Prefs.torrentEnabled(ctx)) }
+    var showAppQr by remember { mutableStateOf(false) }
     val updateFocus = remember { FocusRequester() }
 
     fun checkUpdate(manual: Boolean) {
@@ -905,7 +840,7 @@ fun AccountScreen() {
         if (manual) updateMsg = "در حال بررسی به‌روزرسانی…"
         scope.launch {
             val rel = withContext(Dispatchers.IO) {
-                Api.latestRelease("mohamadzavare/FrameTV")
+                Api.latestRelease("mahd3v/FrameTV")
             }
             updateChecking = false
             when {
@@ -922,7 +857,6 @@ fun AccountScreen() {
 
     fun downloadAndInstall(rel: Api.Release) {
         if (updateProgress != null) return
-        // اجازه نصب از این منبع
         if (android.os.Build.VERSION.SDK_INT >= 26 &&
             !ctx.packageManager.canRequestPackageInstalls()) {
             updateMsg = "اول اجازه نصب را به فریم بده، بعد دوباره به‌روزرسانی را بزن"
@@ -996,7 +930,7 @@ fun AccountScreen() {
             val p = withContext(Dispatchers.IO) { TvAccount.createPairing(ctx) }
             pairing = p
             status = if (p == null)
-                "کد ساخته نشد؛ اینترنت و اجرای فایل frame-tv-pairing.sql در Supabase را چک کن"
+                "کد ساخته نشد؛ اینترنت را چک کن و دوباره تلاش کن"
             else "منتظر تأیید از گوشی…"
         }
     }
@@ -1048,7 +982,7 @@ fun AccountScreen() {
                         fontWeight = FontWeight.Bold, fontSize = 30.sp)
                     Text("@${TvAccount.username(ctx)}", color = Silver,
                         fontFamily = Vazir, fontSize = 20.sp)
-                    Text("علاقه‌مندی‌ها: ${Library.favorites(ctx).size}  •  ادامه تماشا: ${Library.continueList(ctx).size}",
+                    Text("علاقه‌مندی‌ها: ${faDigits(Library.favorites(ctx).size)}  •  ادامه تماشا: ${faDigits(Library.continueList(ctx).size)}",
                         color = Silver, fontFamily = Vazir, fontSize = 17.sp)
                 }
             }
@@ -1113,6 +1047,39 @@ fun AccountScreen() {
             Text(it, color = Color(0xFF8FE388), fontFamily = Vazir, fontSize = 19.sp)
         }
         Spacer(Modifier.weight(1f))
+        // منابع تورنت مثل گوشی پیش‌فرض خاموش‌اند؛ فقط با روشن کردن اینجا می‌آیند
+        Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            TvFocusable(shape = RoundedCornerShape(12.dp), onClick = {
+                torrentOn = !torrentOn
+                Prefs.set(ctx, "torrent_enabled", if (torrentOn) "1" else "0")
+            }) { focused ->
+                Row(
+                    Modifier.background(
+                        if (focused) Color(0xFF232328) else Color(0xFF141418),
+                        RoundedCornerShape(12.dp))
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Hub, null,
+                        tint = if (torrentOn) Red else Silver, modifier = Modifier.size(26.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("منابع تورنت", color = Color.White, fontFamily = Vazir,
+                            fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text(if (torrentOn) "روشن است" else "خاموش است (پیش‌فرض)",
+                            color = Silver, fontFamily = Vazir, fontSize = 15.sp)
+                    }
+                    Spacer(Modifier.width(18.dp))
+                    Switch(checked = torrentOn, onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White, checkedTrackColor = Red,
+                            uncheckedThumbColor = Silver, uncheckedTrackColor = Color(0xFF2B2B2B)))
+                }
+            }
+            TvButton("دریافت اپ گوشی", Icons.Filled.PhoneAndroid) { showAppQr = true }
+        }
+        Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TvButton(
@@ -1123,8 +1090,14 @@ fun AccountScreen() {
             }
         }
         Spacer(Modifier.height(16.dp))
-        Text("فریم تلویزیون نسخه ۱٫۲", color = Silver, fontFamily = Vazir, fontSize = 15.sp)
+        Text("فریم تلویزیون نسخه ۲٫۰", color = Silver, fontFamily = Vazir, fontSize = 15.sp)
     }
+
+    if (showAppQr) QrLinkDialog(
+        title = "دریافت اپ فریم روی گوشی",
+        link = "https://mahd3v.github.io/Frame/",
+        hint = "با دوربین گوشی اسکن کن تا صفحه دریافت اپ باز شود",
+    ) { showAppQr = false }
 
     // پاپ‌آپ به‌روزرسانی مثل گوشی، با دکمه‌های فوکوس‌پذیر ریموت
     updateRelease?.let { rel ->
@@ -1160,7 +1133,7 @@ fun AccountScreen() {
                             .clip(RoundedCornerShape(5.dp)),
                         color = Red, trackColor = Color(0xFF3A3A40))
                     Spacer(Modifier.height(14.dp))
-                    Text("در حال گرفتن نسخه جدید… $progress٪", color = Color.White,
+                    Text("در حال گرفتن نسخه جدید… ${faDigits(progress)}٪", color = Color.White,
                         fontFamily = Vazir, fontSize = 19.sp)
                 } else {
                     TvButton("به‌روزرسانی", Icons.Filled.Download, primary = true,

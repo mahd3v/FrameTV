@@ -46,7 +46,7 @@ object TvAccount {
         val key = Account.anonKey(c)
         val req = Request.Builder().url(Account.url(c) + "/rest/v1/rpc/" + fn)
             .header("apikey", key)
-            .header("User-Agent", "FrameTV/1.2 Android")
+            .header("User-Agent", "FrameTV/2.0 Android")
             .header("Accept", "application/json")
             .post(body.toString().toRequestBody(jsonType)).build()
         http.newCall(req).execute().use { r ->
@@ -141,6 +141,15 @@ object TvAccount {
             }.start()
         }
     }
+
+    /** QR هر متن/لینک (مثلاً لینک اشتراک عنوان) برای اسکن با گوشی. */
+    fun qrBitmapText(text: String, size: Int = 512): Bitmap? = try {
+        val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
+        for (x in 0 until size) for (y in 0 until size)
+            bmp.setPixel(x, y, if (matrix[x, y]) AndroidColor.BLACK else AndroidColor.WHITE)
+        bmp
+    } catch (e: Exception) { null }
 
     /** QR کد اتصال؛ با دوربین گوشی اسکن می‌شود و کد را نشان می‌دهد. */
     fun qrBitmap(code: String, size: Int = 512): Bitmap? = try {
