@@ -866,10 +866,49 @@ private fun SourceLinkRows(sources: List<Source>, loading: Boolean,
                         modifier = Modifier.size(30.dp))
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(listOf(src.quality, src.size)
-                                .filter { it.isNotBlank() }.joinToString("  •  "),
-                            color = Color.White, fontFamily = Vazir,
-                            fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1)
+                        // کیفیت + برچسب نوع واقعی فایل (دوربینی/HDTC/WEB-DL/…) + حجم؛
+                        // اگر نوع معلوم نباشد برچسبی نیست، بدون حدس.
+                        val qParts = src.quality.split(" • ").map { it.trim() }
+                            .filter { it.isNotBlank() }
+                        val qHead = qParts.firstOrNull() ?: ""
+                        val qRest = (qParts.drop(1) + listOf(src.size).filter {
+                            it.isNotBlank() && qParts.none { part -> part.equals(it, true) }
+                        }).joinToString("  •  ")
+                        val enc = src.encodeLabel
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.End,
+                                modifier = Modifier.fillMaxWidth()) {
+                                if (qHead.isNotBlank())
+                                    Text(qHead, color = Color.White, fontFamily = Vazir,
+                                        fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1)
+                                if (enc.isNotBlank()) {
+                                    val (chipBg, chipFg) = when (enc) {
+                                        "HD Camera", "CAM", "HDTS", "TS", "HDTC", "TC", "SCR",
+                                        "WORKPRINT", "R5", "PreDVD", "WEBCap" ->
+                                            Color(0xFF3A2A10) to Color(0xFFFFB84D)
+                                        "WEB-DL", "WEBRip", "WEB", "WEBHD", "VODRip", "VOD",
+                                        "AMZN", "NF", "DSNP", "HMAX", "ATVP", "PCOK", "PMTP",
+                                        "CRAV", "HULU", "iTunes", "VUDU", "ALL4", "MY5" ->
+                                            Color(0xFF123524) to Color(0xFF5FE08A)
+                                        "BluRay", "REMUX" ->
+                                            Color(0xFF12283F) to Color(0xFF6FB7FF)
+                                        else -> Color(0xFF2A2D33) to Color(0xFFC9CDD6)
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Box(Modifier.clip(RoundedCornerShape(50))
+                                        .background(chipBg)
+                                        .padding(horizontal = 10.dp, vertical = 3.dp)) {
+                                        Text(enc, color = chipFg, fontFamily = Vazir,
+                                            fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                                            maxLines = 1)
+                                    }
+                                }
+                                if (qRest.isNotBlank())
+                                    Text("  •  $qRest", color = Color.White, fontFamily = Vazir,
+                                        fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1)
+                            }
+                        }
                         Text(if (src.isDirect) "پخش مستقیم"
                              else "تورنت  •  سیدر: ${faDigits(src.seeds)}",
                             color = if (src.isDirect) Color(0xFF8FE388) else Silver,

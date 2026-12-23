@@ -206,7 +206,7 @@ object FrameCache {
     fun sourceJson(s: Source) = JSONObject().apply {
         put("name", s.name); put("quality", s.quality); put("size", s.size)
         put("seeds", s.seeds); put("peers", s.peers); put("magnet", s.magnet)
-        put("provider", s.provider); put("url", s.url)
+        put("provider", s.provider); put("url", s.url); put("encode", s.encode)
         put("headers", JSONObject(s.headers))
     }
 
@@ -219,6 +219,7 @@ object FrameCache {
             name = j.optString("name"), quality = j.optString("quality"), size = j.optString("size"),
             seeds = j.optInt("seeds"), peers = j.optInt("peers"), magnet = j.optString("magnet"),
             provider = j.optString("provider"), url = j.optString("url"), headers = h,
+            encode = j.optString("encode"),
         )
     }
 

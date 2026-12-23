@@ -936,7 +936,9 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                             items(allSources) { src ->
                                 val selected = tvSourceKey(src) == tvSourceKey(currentSource)
                                 TvPanelRow(
-                                    title = src.quality.ifBlank { "کیفیت نامشخص" },
+                                    title = src.quality.ifBlank { "کیفیت نامشخص" } +
+                                        (if (src.encodeLabel.isNotBlank())
+                                            "  [${src.encodeLabel}]" else ""),
                                     subtitle = (if (src.isDirect) "پخش مستقیم"
                                         else "تورنت • سیدر ${src.seeds}") +
                                         (if (src.size.isNotBlank()) " • ${src.size}" else "") +

@@ -345,6 +345,7 @@ object CCloud {
                 name = name, quality = qualityLabel(src.optString("quality"), fallbackQuality),
                 size = "", seeds = 0, peers = 0, magnet = "",
                 provider = "منبع ۲", url = url,
+                encode = Api.encodeLabel(src.optString("quality"), fallbackQuality, url),
             )
         }
         return out
