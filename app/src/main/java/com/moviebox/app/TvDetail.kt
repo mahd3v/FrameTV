@@ -168,7 +168,7 @@ private fun DetailInner(movie0: Movie, onBack: () -> Unit, onPlay: (PlayReq) -> 
         val shortId = if (movie.id.startsWith("tmdb") && numeric.isNotEmpty() &&
             numeric.all { it.isDigit() })
             (if (movie.isTv) "s" else "m") + numeric else movie.id
-        "https://mahd3v.github.io/Frame/t.html?t=" +
+        "https://frameapp.cv/t.html?t=" +
             java.net.URLEncoder.encode(shortId, "UTF-8") +
             "&n=" + java.net.URLEncoder.encode(movie.title, "UTF-8") +
             (if (movie.year > 0) "&y=" + movie.year else "") +
