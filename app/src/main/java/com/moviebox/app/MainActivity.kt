@@ -400,7 +400,7 @@ fun sourceSummary(sources: List<Source>, loading: Boolean): String {
     return parts.joinToString(" • ")
 }
 
-/** دیالوگ QR لینک برای اسکن با گوشی (اشتراک عنوان / دریافت اپ گوشی). */
+/** دیالوگ QR لینک اشتراک عنوان برای اسکن با گوشی. */
 @Composable
 fun QrLinkDialog(title: String, link: String, hint: String, onClose: () -> Unit) {
     val closeFocus = remember { FocusRequester() }
@@ -831,7 +831,6 @@ fun AccountScreen() {
     var updateProgress by remember { mutableStateOf<Int?>(null) }
     var updateMsg by remember { mutableStateOf<String?>(null) }
     var torrentOn by remember { mutableStateOf(Prefs.torrentEnabled(ctx)) }
-    var showAppQr by remember { mutableStateOf(false) }
     val updateFocus = remember { FocusRequester() }
 
     fun checkUpdate(manual: Boolean) {
@@ -1077,7 +1076,6 @@ fun AccountScreen() {
                             uncheckedThumbColor = Silver, uncheckedTrackColor = Color(0xFF2B2B2B)))
                 }
             }
-            TvButton("دریافت اپ گوشی", Icons.Filled.PhoneAndroid) { showAppQr = true }
         }
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically,
@@ -1089,15 +1087,17 @@ fun AccountScreen() {
                 Text(it, color = Silver, fontFamily = Vazir, fontSize = 17.sp)
             }
         }
-        Spacer(Modifier.height(16.dp))
-        Text("فریم تلویزیون نسخه ۲٫۰", color = Silver, fontFamily = Vazir, fontSize = 15.sp)
+        Spacer(Modifier.height(18.dp))
+        Text("نسخه فعلی فریم تلویزیون: " + BuildConfig.VERSION_NAME.map { c ->
+                when {
+                    c.isDigit() -> '۰' + (c - '0')
+                    c == '.' -> '٫'
+                    else -> c
+                }
+            }.joinToString(""),
+            color = Color.White, fontFamily = Vazir,
+            fontWeight = FontWeight.Bold, fontSize = 19.sp)
     }
-
-    if (showAppQr) QrLinkDialog(
-        title = "دریافت اپ فریم روی گوشی",
-        link = "https://mahd3v.github.io/Frame/",
-        hint = "با دوربین گوشی اسکن کن تا صفحه دریافت اپ باز شود",
-    ) { showAppQr = false }
 
     // پاپ‌آپ به‌روزرسانی مثل گوشی، با دکمه‌های فوکوس‌پذیر ریموت
     updateRelease?.let { rel ->

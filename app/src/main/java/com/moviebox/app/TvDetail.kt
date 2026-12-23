@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -182,12 +183,35 @@ private fun DetailInner(movie0: Movie, onBack: () -> Unit, onPlay: (PlayReq) -> 
     }
     var selectedEp by remember { mutableStateOf<Episode?>(null) }
     var playOpen by remember { mutableStateOf(false) }
+    // دو مرحله‌ای مثل گوشی: ۱ انتخاب قسمت، ۲ انتخاب کیفیت (خودکار با زدن قسمت)
+    var playStep by remember { mutableStateOf(1) }
     var epSources by remember { mutableStateOf<List<Source>>(emptyList()) }
     var epLoading by remember { mutableStateOf(movie0.isTv) }
     var prefetchKey by remember { mutableStateOf<String?>(null) }
     var prefetchJob by remember { mutableStateOf<Deferred<List<Source>>?>(null) }
     val playFocus = remember { FocusRequester() }
+    val qualityFocus = remember { FocusRequester() }
+    val episodeFocus = remember { FocusRequester() }
+    val changeEpFocus = remember { FocusRequester() }
+    val detailListState = rememberLazyListState()
     LaunchedEffect(Unit) { delay(120); runCatching { playFocus.requestFocus() } }
+    // رفتن به مرحله کیفیت: فوکوس ریموت روی اولین کیفیت (یا دکمه تغییر قسمت)
+    LaunchedEffect(playOpen, playStep, epSources.isNotEmpty()) {
+        if (playOpen && movie0.isTv && playStep == 2) {
+            delay(180)
+            val ok = runCatching { qualityFocus.requestFocus() }.isSuccess
+            if (!ok || epSources.isEmpty())
+                runCatching { changeEpFocus.requestFocus() }
+        }
+    }
+    // بک در مرحله کیفیت اول به انتخاب قسمت برمی‌گردد، نه بیرون از صفحه
+    BackHandler(enabled = playOpen && movie0.isTv && playStep == 2) {
+        playStep = 1
+        scope.launch {
+            runCatching { detailListState.animateScrollToItem(1) }
+            delay(180); runCatching { episodeFocus.requestFocus() }
+        }
+    }
 
     LaunchedEffect(movie0.id) {
         if (movie0.isTv) {
@@ -403,7 +427,7 @@ private fun DetailInner(movie0: Movie, onBack: () -> Unit, onPlay: (PlayReq) -> 
     }
 
     Box(Modifier.fillMaxSize()) {
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = detailListState) {
         item {
             // بک‌دراپ با لوزی قرمز تریلر وسط مرز بک‌دراپ و بدنه، مثل گوشی
             Box(Modifier.fillMaxWidth().height(470.dp)) {
@@ -495,7 +519,7 @@ private fun DetailInner(movie0: Movie, onBack: () -> Unit, onPlay: (PlayReq) -> 
         item {
             Column(Modifier.padding(horizontal = 52.dp)) {
                 Spacer(Modifier.height(10.dp))
-                // فقط پخش آنلاین؛ دانلود روی تلویزیون نیست
+                // فقط یک دکمه «پخش آنلاین» تمام‌عرض؛ دانلود روی تلویزیون نیست
                 PlayPill(
                     sources = if (movie.isTv) epSources else sources,
                     loading = if (movie.isTv) epLoading else loading,
@@ -503,40 +527,75 @@ private fun DetailInner(movie0: Movie, onBack: () -> Unit, onPlay: (PlayReq) -> 
                     focusRequester = playFocus,
                 ) {
                     playOpen = !playOpen
+                    if (playOpen) playStep = 1
                     if (playOpen && movie.isTv && !epLoading &&
                         epSources.none { it.isDirect })
                         selectedEp?.let { loadEpisode(it) }
                 }
-                if (playOpen && movie.isTv) {
+                if (playOpen && movie.isTv && playStep == 1) {
+                    // مرحله ۱: چیپ‌های فصل و سربرگ انتخاب قسمت؛ خود قسمت‌ها
+                    // بلافاصله زیر این باکس‌اند (آیتم‌های بعدی لیست)
                     Spacer(Modifier.height(18.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(seasons) { s ->
-                            TvButton("فصل ${faDigits(s)}", primary = s == season) {
-                                loadSeason(s)
+                    Column(Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFF141418))
+                        .border(1.dp, Color(0xFF2C2C33), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 24.dp, vertical = 20.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column {
+                                Text("انتخاب قسمت", color = Color.White, fontFamily = Vazir,
+                                    fontWeight = FontWeight.Bold, fontSize = 25.sp)
+                                Box(Modifier.padding(top = 5.dp).width(52.dp).height(3.dp)
+                                    .background(Red))
+                            }
+                            Spacer(Modifier.weight(1f))
+                            if (episodes.isNotEmpty())
+                                Text("${faDigits(episodes.size)} قسمت", color = Silver,
+                                    fontFamily = Vazir, fontSize = 17.sp)
+                        }
+                        if (seasons.isNotEmpty()) {
+                            Spacer(Modifier.height(16.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(seasons) { s ->
+                                    TvButton("فصل ${faDigits(s)}", primary = s == season) {
+                                        loadSeason(s)
+                                    }
+                                }
                             }
                         }
+                        if (episodes.isEmpty())
+                            Text(if (epLoading) "در حال بارگذاری قسمت‌ها…"
+                                 else "قسمتی پیدا نشد.",
+                                color = Silver, fontFamily = Vazir, fontSize = 19.sp,
+                                modifier = Modifier.padding(top = 16.dp))
                     }
-                    Spacer(Modifier.height(14.dp))
+                }
+                if (playOpen && movie.isTv && playStep == 2) {
+                    // مرحله ۲: کیفیت‌های قسمت انتخاب‌شده؛ با زدن قسمت خودکار آمدیم
+                    Spacer(Modifier.height(18.dp))
                     val selEp = selectedEp
-                    Row(Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1A1A1A))
-                        .border(1.dp, Color(0xFF2E2E2E), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(9.dp).clip(CircleShape).background(Red))
-                        Spacer(Modifier.width(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TvButton("تغییر قسمت", Icons.Filled.ArrowForward,
+                            focusRequester = changeEpFocus) {
+                            playStep = 1
+                            scope.launch {
+                                runCatching { detailListState.animateScrollToItem(1) }
+                                delay(180); runCatching { episodeFocus.requestFocus() }
+                            }
+                        }
+                        Spacer(Modifier.width(16.dp))
                         Text(if (selEp != null)
                                 "قسمت انتخاب‌شده: قسمت ${faDigits(selEp.number)}" +
                                     cleanEpisodeName(selEp).let { if (it.isBlank()) "" else " - $it" }
                             else "قسمت انتخاب‌شده: در حال بارگذاری قسمت‌ها…",
                             color = Color.White, fontFamily = Vazir,
-                            fontWeight = FontWeight.Bold, fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold, fontSize = 20.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (selEp != null) {
-                        Spacer(Modifier.height(10.dp))
-                        SourceLinkRows(epSources, epLoading) { src ->
+                        Spacer(Modifier.height(14.dp))
+                        SourceLinkRows(epSources, epLoading,
+                            firstFocus = qualityFocus) { src ->
                             onPlay(PlayReq(movie, src,
                                 epLabel = "فصل ${selEp.season} قسمت ${selEp.number}",
                                 season = selEp.season, episode = selEp.number,
@@ -552,66 +611,75 @@ private fun DetailInner(movie0: Movie, onBack: () -> Unit, onPlay: (PlayReq) -> 
                         onPlay(PlayReq(movie, src, sources = sources))
                     }
                 }
-                CastAndRatingSection(movieForCast, voteCount, myVote, voteBusy) { toggleVote() }
             }
         }
 
-        if (movie.isTv && playOpen && episodes.isNotEmpty()) {
-            item {
-                Column(Modifier.padding(horizontal = 52.dp, vertical = 10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            Text("قسمت‌ها", color = Color.White, fontFamily = Vazir,
-                                fontWeight = FontWeight.Bold, fontSize = 25.sp)
-                            Box(Modifier.padding(top = 5.dp).width(52.dp).height(3.dp)
-                                .background(Red))
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Text("${faDigits(episodes.size)} قسمت", color = Silver,
-                            fontFamily = Vazir, fontSize = 17.sp)
-                    }
-                }
-            }
+        if (movie.isTv && playOpen && playStep == 1 && episodes.isNotEmpty()) {
             items(episodes.distinctBy { it.season to it.number },
                 key = { "ep-${it.season}-${it.number}" }) { ep ->
                 val isSelected = selectedEp != null &&
                     ep.season == selectedEp!!.season && ep.number == selectedEp!!.number
                 Box(Modifier.padding(horizontal = 52.dp, vertical = 5.dp)) {
-                    TvFocusable(Modifier.fillMaxWidth(), onClick = { loadEpisode(ep) }) { focused ->
+                    TvFocusable(Modifier.fillMaxWidth(),
+                        focusRequester = if (isSelected) episodeFocus else null,
+                        onClick = {
+                            // زدن قسمت خودش خودکار به انتخاب کیفیت می‌رود
+                            loadEpisode(ep)
+                            playStep = 2
+                            scope.launch {
+                                runCatching { detailListState.animateScrollToItem(1) }
+                            }
+                        }) { focused ->
                         Row(Modifier.fillMaxWidth()
                             .background(
                                 when {
                                     focused -> Color(0xFF232328)
                                     isSelected -> Color(0xFF2A0D10)
-                                    else -> Color(0xFF1A1A1A)
-                                }, RoundedCornerShape(12.dp))
-                            .border(1.dp, if (isSelected) Red else Color(0xFF2A2A2A),
-                                RoundedCornerShape(12.dp))
-                            .padding(12.dp),
+                                    else -> Color(0xFF141418)
+                                }, RoundedCornerShape(16.dp))
+                            .border(1.dp, if (isSelected) Red else Color(0xFF2C2C33),
+                                RoundedCornerShape(16.dp))
+                            .padding(horizontal = 22.dp, vertical = 16.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.width(190.dp).height(108.dp)
-                                .clip(RoundedCornerShape(10.dp))) {
-                                Poster(ep.still.ifBlank { movie.poster }, Modifier.fillMaxSize())
-                                Icon(Icons.Filled.PlayCircle, null, tint = Color.White,
-                                    modifier = Modifier.align(Alignment.Center).size(48.dp))
+                            Box(Modifier.size(58.dp).clip(CircleShape)
+                                .background(if (isSelected) Red else Color(0xFF2A2A2A)),
+                                contentAlignment = Alignment.Center) {
+                                if (isSelected)
+                                    Icon(Icons.Filled.PlayArrow, null, tint = Color.White,
+                                        modifier = Modifier.size(30.dp))
+                                else Text(faDigits(ep.number), color = Color.White,
+                                    fontFamily = Vazir, fontWeight = FontWeight.Bold,
+                                    fontSize = 21.sp)
                             }
-                            Spacer(Modifier.width(18.dp))
+                            Spacer(Modifier.width(20.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(episodeLabel(ep, withSeason = false),
+                                Text("قسمت ${faDigits(ep.number)}",
                                     color = Color.White, fontFamily = Vazir,
-                                    fontWeight = FontWeight.Bold, fontSize = 21.sp,
+                                    fontWeight = FontWeight.Bold, fontSize = 22.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (ep.rating > 0)
-                                    Text("★ " + String.format("%.1f", ep.rating),
-                                        color = Silver, fontFamily = Vazir, fontSize = 16.sp)
-                                if (ep.overview.isNotBlank())
-                                    Text(ep.overview, color = Silver, fontFamily = Vazir,
-                                        fontSize = 16.sp, maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis, lineHeight = 25.sp)
+                                val sub = cleanEpisodeName(ep).ifBlank {
+                                    if (ep.rating > 0)
+                                        "★ " + String.format("%.1f", ep.rating) else ""
+                                }
+                                if (sub.isNotBlank())
+                                    Text(sub, color = Silver, fontFamily = Vazir,
+                                        fontSize = 17.sp, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
                             }
+                            if (isSelected) Text("انتخاب شد", color = Color(0xFFFF6B74),
+                                fontFamily = Vazir, fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp)
                         }
                     }
                 }
+            }
+        }
+
+        // بازیگران و امتیاز بعد از باکس پخش/قسمت‌ها می‌آیند تا انتخاب قسمت
+        // بلافاصله زیر دکمه پخش دیده شود و زیر بازیگران گم نشود.
+        item {
+            Column(Modifier.padding(horizontal = 52.dp)) {
+                CastAndRatingSection(movieForCast, voteCount, myVote, voteBusy) { toggleVote() }
             }
         }
 
@@ -734,10 +802,10 @@ private fun StorySection(movie: Movie) {
 private fun PlayPill(sources: List<Source>, loading: Boolean, open: Boolean,
                      focusRequester: FocusRequester, onToggle: () -> Unit) {
     Column {
-        TvFocusable(Modifier.widthIn(min = 520.dp), shape = RoundedCornerShape(18.dp),
+        TvFocusable(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
             focusRequester = focusRequester, onClick = onToggle) { focused ->
             Row(
-                Modifier.background(
+                Modifier.fillMaxWidth().background(
                     Brush.verticalGradient(
                         listOf(Color(0xFFFF2E3A), Red, Color(0xFFB00610))),
                     RoundedCornerShape(18.dp))
@@ -767,6 +835,7 @@ private fun PlayPill(sources: List<Source>, loading: Boolean, open: Boolean,
 /** ردیف‌های لینک پخش: فقط کیفیت/حجم/دوبله/زیرنویس چسبیده؛ نام هیچ منبعی نشان داده نمی‌شود. */
 @Composable
 private fun SourceLinkRows(sources: List<Source>, loading: Boolean,
+                           firstFocus: FocusRequester? = null,
                            onPlay: (Source) -> Unit) {
     val ctx = LocalContext.current
     val prefQ = Prefs.defaultQuality(ctx)
@@ -782,8 +851,10 @@ private fun SourceLinkRows(sources: List<Source>, loading: Boolean,
         if (direct.isEmpty() && torrent.isEmpty() && !loading)
             Text("لینک پخش مستقیمی پیدا نشد.", color = Silver, fontFamily = Vazir,
                 fontSize = 19.sp, modifier = Modifier.padding(vertical = 8.dp))
-        (direct + torrent).forEach { src ->
-            TvFocusable(Modifier.fillMaxWidth(), onClick = { onPlay(src) }) { focused ->
+        (direct + torrent).forEachIndexed { idx, src ->
+            TvFocusable(Modifier.fillMaxWidth(),
+                focusRequester = if (idx == 0) firstFocus else null,
+                onClick = { onPlay(src) }) { focused ->
                 Row(
                     Modifier.fillMaxWidth().background(
                         if (focused) Color(0xFF232328) else Card,
