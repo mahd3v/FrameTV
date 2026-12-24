@@ -46,9 +46,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -115,6 +114,12 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     var playbackErrorCode by remember { mutableIntStateOf(0) }
     var loadGeneration by remember { mutableIntStateOf(0) }
     var currentUri by remember { mutableStateOf<Uri?>(null) }
+    var playbackErrorDetail by remember { mutableStateOf("") }
+    var runtimeRetriedWithoutSub by remember { mutableStateOf(false) }
+    // هر تلاش پخش، پلیر تازه می‌سازد (مثل گوشی)؛ پلیر قبلی آزاد می‌شود
+    var playerAttempt by remember { mutableIntStateOf(0) }
+    var pendingUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingPos by remember { mutableLongStateOf(0L) }
 
     var playing by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
@@ -143,24 +148,21 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     val playFocus = remember { FocusRequester() }
     val panelFocus = remember { FocusRequester() }
 
-    // پخش مستقیم تلویزیون با OkHttp انجام می‌شود، همان پشتهٔ شبکه‌ای که
-    // کاتالوگ و فهرست لینک‌ها با آن روی تلویزیون جواب می‌دهند. قبلاً
-    // HttpURLConnection پیش‌فرض ExoPlayer بود؛ روی اندروید قدیمی‌تر
-    // تلویزیون، TLS/ریدایرکت/ DNS بعضی CDNها با آن می‌مرد و همهٔ عنوان‌ها
-    // «قطع شد» می‌دادند، درحالی‌که همان لینک‌ها روی گوشی باز می‌شدند.
-    // User-Agent دقیقاً همان گوشی است تا CDN رفتار متفاوتی با تلویزیون نکند
-    // و هدرهای هر منبع (Referer و…) قبل از هر پخش اعمال می‌شود.
-    val httpFactory = remember {
-        val client = okhttp3.OkHttpClient.Builder()
-            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-        OkHttpDataSource.Factory(client)
+    // هسته پلیر تلویزیون دقیقاً مثل گوشی است: همان موتور شبکه
+    // (DefaultHttpDataSource با همان User-Agent و هدرهای منبع)، همان بافر
+    // و همان انتخاب ترک، و برای هر منبع/تلاش یک ExoPlayer تازه ساخته و
+    // قبلی آزاد می‌شود. قبلاً تلویزیون یک پلیر ثابت داشت که با
+    // stop/clearMediaItems دوباره استفاده می‌شد و موتور شبکه‌اش هم با
+    // گوشی فرق داشت؛ روی تلویزیون سونی محمد مدت فیلم خوانده می‌شد ولی
+    // پخش با خطای 1004 (Failed runtime check) از همان ثانیه صفر
+    // می‌ایستاد، درحالی‌که همان عنوان‌ها روی گوشی باز می‌شدند.
+    val player = remember(playerAttempt) {
+        val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("Frame/5.2 Android")
-    }
-    val player = remember {
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(currentSource.headers)
         val defSub = Prefs.defaultSubtitle(ctx)
         val selector = DefaultTrackSelector(ctx).apply {
             setParameters(buildUponParameters()
@@ -178,13 +180,28 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         ExoPlayer.Builder(ctx)
             .setTrackSelector(selector)
             .setLoadControl(loadControl)
-            // اگر دیکدر اول تلویزیون برای کدکی (HEVC/AC3 و…) راه نیفتاد،
-            // دیکدر جایگزین امتحان شود؛ پیش‌فرضش خاموش است و روی گوشی
-            // لازم نبود، ولی سخت‌افزار تلویزیون محدودتر است.
-            .setRenderersFactory(
-                DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .build()
+    }
+
+    // مدیای در انتظار روی پلیر تازه سوار می‌شود (مثل گوشی که مدیا هنگام
+    // ساخت پلیر تنظیم می‌شود، نه با ریست‌کردن پلیر قبلی)
+    LaunchedEffect(player) {
+        val uri = pendingUri ?: return@LaunchedEffect
+        val builder = MediaItem.Builder().setUri(uri)
+        val sub = externalSub
+        if (sub != null && sub.exists()) {
+            builder.setSubtitleConfigurations(listOf(
+                MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(sub))
+                    .setMimeType(MimeTypes.APPLICATION_SUBRIP)
+                    .setLanguage("fa")
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .setRoleFlags(C.ROLE_FLAG_SUBTITLE).build()))
+        }
+        player.setMediaItem(builder.build(), pendingPos.coerceAtLeast(0))
+        player.setPlaybackSpeed(speed)
+        player.prepare()
+        player.playWhenReady = true
     }
 
     fun saveContinue() {
@@ -240,31 +257,16 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     }
 
     fun setMedia(uri: Uri, pos: Long) {
-        // هدرهای همین منبع (Referer و…)؛ برای منبع بعدی دوباره تنظیم می‌شود
-        httpFactory.setDefaultRequestProperties(currentSource.headers)
-        val builder = MediaItem.Builder().setUri(uri)
-        val sub = externalSub
-        if (sub != null && sub.exists()) {
-            builder.setSubtitleConfigurations(listOf(
-                MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(sub))
-                    .setMimeType(MimeTypes.APPLICATION_SUBRIP)
-                    .setLanguage("fa")
-                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                    .setRoleFlags(C.ROLE_FLAG_SUBTITLE).build()))
-        }
-        // ریست کامل قبل از منبع تازه: پلیر تلویزیون برخلاف گوشی دوباره
-        // ساخته نمی‌شود و بعد از خطا، وضعیت خراب قبلی نباید منبع بعدی
-        // را هم بکشد.
-        player.stop()
-        player.clearMediaItems()
-        player.setMediaItem(builder.build(), pos.coerceAtLeast(0))
-        player.setPlaybackSpeed(speed)
-        player.prepare()
-        player.playWhenReady = true
+        // پلیر تازه برای هر منبع/تلاش، مثل گوشی؛ وضعیت خراب پلیر قبلی
+        // (خطای 1004 روی تلویزیون) به تلاش بعدی منتقل نمی‌شود
+        pendingUri = uri
+        pendingPos = pos
+        playerAttempt++
     }
 
     /** بارگذاری یک منبع (مستقیم یا تورنت) از موقعیت مشخص؛ نسل‌محور تا نتیجه دیررس دور ریخته شود */
     fun loadSource(src: Source, pos: Long) {
+        runtimeRetriedWithoutSub = false
         triedSources += tvSourceKey(currentSource)
         currentSource = src
         failed = null
@@ -397,14 +399,24 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 externalSub = subFile
                 val uri = currentUri
                 if (uri != null && !loadingSource) {
-                    setMedia(uri, player.currentPosition)
+                    // وسط بافر اولیه پخش را از اول شروع نکن؛ صبر کن پخش
+                    // راه بیفتد، بعد زیرنویس را از همان موقعیت وصل کن
+                    var waited = 0
+                    while (!exited && player.playbackState != Player.STATE_READY &&
+                        waited < 60) {
+                        delay(500); waited++
+                    }
+                    if (!exited && player.playbackState == Player.STATE_READY &&
+                        currentUri == uri) {
+                        setMedia(uri, player.currentPosition)
+                    }
                 }
             }
         }
         loadSource(req.source, req.startPositionMs)
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onPlaybackStateChanged(state: Int) {
@@ -421,6 +433,14 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 if (!exited && !loadingSource) {
                     playbackErrorCode = error.errorCode
+                    // علت دقیق خطا برای پیام نهایی نگه داشته می‌شود تا اگر
+                    // باز هم نشد، از روی عکس معلوم شود کدام بخش خراب است
+                    val exo = error as? androidx.media3.exoplayer.ExoPlaybackException
+                    playbackErrorDetail = listOfNotNull(
+                        exo?.rendererName,
+                        error.cause?.javaClass?.simpleName,
+                        error.cause?.message?.take(120),
+                    ).joinToString(" / ")
                     playbackErrorAt = System.currentTimeMillis()
                 }
             }
@@ -462,8 +482,11 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             player.removeListener(listener)
             runCatching { player.stop() }
             runCatching { player.release() }
-            TorrentStream.stop()
         }
+    }
+    // تورنت فقط با خروج از پلیر بسته می‌شود، نه با ساخته‌شدن پلیر تازه
+    DisposableEffect(Unit) {
+        onDispose { TorrentStream.stop() }
     }
 
     // خطای پخش: خطای قطعی (کدک/قالب ناسازگار تلویزیون، لینک مرده/403)
@@ -485,6 +508,9 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
             androidx.media3.common.PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
             androidx.media3.common.PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED,
+            // 1004 روی تلویزیون محمد: مدت خوانده می‌شد ولی رندر شروع
+            // نمی‌شد؛ تکرار همان منبع با همان پلیر فایده ندارد
+            androidx.media3.common.PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK,
         )
         if (fatal) {
             val fb = fallbackSource()
@@ -492,9 +518,20 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 note = "این کیفیت روی تلویزیون پخش نشد؛ رفتم سراغ کیفیت دیگر"
                 errorRetries = 0
                 loadSource(fb, pos)
+            } else if (externalSub != null && !runtimeRetriedWithoutSub &&
+                currentUri != null) {
+                // شاید فایل زیرنویس بیرونی رندر را خراب کرده؛ یک بار
+                // بدون آن و با پلیر تازه امتحان کن
+                runtimeRetriedWithoutSub = true
+                externalSub = null
+                note = "پخش راه نیفتاد؛ بدون زیرنویس دوباره امتحان می‌کنم"
+                errorRetries = 0
+                setMedia(currentUri!!, pos)
             } else {
                 failed = "این کیفیت روی تلویزیون پخش نمی‌شود؛ کیفیت دیگری را از «کیفیت» انتخاب کن." +
-                    "\nکد خطا: $playbackErrorCode"
+                    "\nکد خطا: $playbackErrorCode" +
+                    if (playbackErrorDetail.isNotBlank())
+                        "\n$playbackErrorDetail" else ""
                 buffering = false; showControls = true
             }
         } else if (errorRetries < 3) {
@@ -513,7 +550,9 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 loadSource(fb, pos)
             } else {
                 failed = "پخش این منبع ناموفق بود؛ منبع دیگری را از «کیفیت» امتحان کن." +
-                    "\nکد خطا: $playbackErrorCode"
+                    "\nکد خطا: $playbackErrorCode" +
+                    if (playbackErrorDetail.isNotBlank())
+                        "\n$playbackErrorDetail" else ""
                 buffering = false; showControls = true
             }
         }
@@ -1153,24 +1192,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                             subtitlesOffByUser = false
                                             val uri = currentUri
                                             if (uri != null) {
-                                                // setMedia زیرنویس تازه را می‌خواند
-                                                val pos = player.currentPosition
-                                                val builder = MediaItem.Builder().setUri(uri)
-                                                    .setSubtitleConfigurations(listOf(
-                                                        MediaItem.SubtitleConfiguration
-                                                            .Builder(Uri.fromFile(f))
-                                                            .setMimeType(
-                                                                MimeTypes.APPLICATION_SUBRIP)
-                                                            .setLanguage("fa")
-                                                            .setSelectionFlags(
-                                                                C.SELECTION_FLAG_DEFAULT)
-                                                            .setRoleFlags(
-                                                                C.ROLE_FLAG_SUBTITLE)
-                                                            .build()))
-                                                player.setMediaItem(builder.build(), pos)
-                                                player.setPlaybackSpeed(speed)
-                                                player.prepare()
-                                                player.playWhenReady = true
+                                                setMedia(uri, player.currentPosition)
                                             }
                                             osMsg = "زیرنویس وصل شد."
                                             panel = TvPanel.NONE
