@@ -20,6 +20,6 @@ jobs:
           echo "tag=$TAG versionName=$VER"
           if [ "$TAG" != "$VER" ]; then echo "::error::Tag v$TAG does not match versionName $VER - upload the new source before tagging"; exit 1; fi
       - run: chmod +x ./gradlew && ./gradlew :app:assembleRelease --no-daemon
-      - run: cp app/build/outputs/apk/release/app-release.apk "FrameTV-${GITHUB_REF_NAME}.apk"
+      - run: cp app/build/outputs/apk/release/app-release.apk "FrameTV-Beta-${GITHUB_REF_NAME}.apk"
       - uses: softprops/action-gh-release@v2
-        with: { files: "FrameTV-*.apk" }
+        with: { files: "FrameTV-Beta-*.apk", prerelease: true, make_latest: false }
