@@ -111,6 +111,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     var seekHintTick by remember { mutableIntStateOf(0) }
     var errorRetries by remember { mutableIntStateOf(0) }
     var playbackErrorAt by remember { mutableLongStateOf(0L) }
+    var playbackErrorCode by remember { mutableIntStateOf(0) }
     var loadGeneration by remember { mutableIntStateOf(0) }
     var currentUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -141,6 +142,16 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     val playFocus = remember { FocusRequester() }
     val panelFocus = remember { FocusRequester() }
 
+    // کارخانه HTTP جدا نگه داشته می‌شود تا هدرهای هر لینک (مثل Referer)
+    // قبل از هر پخش رویش اعمال شود؛ گوشی همین کار را می‌کند و نبودنش در
+    // تلویزیون باعث رد شدن بعضی لینک‌ها (403) و «قطع شد» می‌شد.
+    val httpFactory = remember {
+        DefaultHttpDataSource.Factory()
+            .setUserAgent("FrameTV/2.4 Android")
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+            .setAllowCrossProtocolRedirects(true)
+    }
     val player = remember {
         val defSub = Prefs.defaultSubtitle(ctx)
         val selector = DefaultTrackSelector(ctx).apply {
@@ -159,12 +170,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         ExoPlayer.Builder(ctx)
             .setTrackSelector(selector)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(
-                DefaultHttpDataSource.Factory()
-                    .setUserAgent("FrameTV/2.0 Android")
-                    .setConnectTimeoutMs(15_000)
-                    .setReadTimeoutMs(30_000)
-                    .setAllowCrossProtocolRedirects(true)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .build()
     }
 
@@ -194,13 +200,19 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         val untried = allSources.filter {
             tvSourceKey(it) != tvSourceKey(currentSource) && tvSourceKey(it) !in triedSources
         }
-        return untried.filter { it.isDirect && tvQualityRank(it.quality) < curRank }
-            .maxByOrNull { tvQualityRank(it.quality) }
+        val lower = untried.filter { it.isDirect && tvQualityRank(it.quality) < curRank }
+        val bestRank = lower.maxOfOrNull { tvQualityRank(it.quality) }
+        return lower.filter { tvQualityRank(it.quality) == bestRank }
+            // دوبله بودیم، در سقوط هم دوبله مقدم است
+            .sortedByDescending { if (it.quality.contains("دوبله")) 1 else 0 }
+            .firstOrNull()
             ?: untried.firstOrNull { it.isDirect }
             ?: untried.firstOrNull()
     }
 
     fun setMedia(uri: Uri, pos: Long) {
+        // هدرهای همین منبع (Referer و…)؛ برای منبع بعدی دوباره تنظیم می‌شود
+        httpFactory.setDefaultRequestProperties(currentSource.headers)
         val builder = MediaItem.Builder().setUri(uri)
         val sub = externalSub
         if (sub != null && sub.exists()) {
@@ -363,6 +375,9 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
+                // پخش موفق شد؛ شمارنده تلاش از صفر شروع شود تا خطاهای
+                // پراکندهٔ قبلی روی هم جمع نشوند و زود به «۳ از ۳» نرسد
+                if (state == Player.STATE_READY) errorRetries = 0
                 if (state == Player.STATE_ENDED && !exited) {
                     saveContinue()
                     if (req.movie.isTv && req.season > 0) goNextEpisode()
@@ -370,8 +385,10 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 }
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                if (!exited && !loadingSource)
+                if (!exited && !loadingSource) {
+                    playbackErrorCode = error.errorCode
                     playbackErrorAt = System.currentTimeMillis()
+                }
             }
             override fun onCues(cueGroup: CueGroup) {
                 cueText = cueGroup.cues.mapNotNull { it.text?.toString() }
@@ -415,15 +432,42 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         }
     }
 
-    // خطای پخش: تلاش مجدد با عقب‌نشینی، بعد سقوط به منبع دیگر (مثل گوشی)
+    // خطای پخش: خطای قطعی (کدک/قالب ناسازگار تلویزیون، لینک مرده/403)
+    // با تکرار همان منبع درست نمی‌شود؛ فوری می‌رویم سراغ کیفیت/منبع دیگر.
+    // فقط قطع شبکه سه بار با عقب‌نشینی دوباره امتحان می‌شود.
     LaunchedEffect(playbackErrorAt) {
         if (playbackErrorAt == 0L || exited) return@LaunchedEffect
         val pos = player.currentPosition
-        if (errorRetries < 3) {
+        val errKey = tvSourceKey(currentSource)
+        val fatal = playbackErrorCode in setOf(
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED,
+        )
+        if (fatal) {
+            val fb = fallbackSource()
+            if (fb != null) {
+                note = "این کیفیت روی تلویزیون پخش نشد؛ رفتم سراغ کیفیت دیگر"
+                errorRetries = 0
+                loadSource(fb, pos)
+            } else {
+                failed = "این کیفیت روی تلویزیون پخش نمی‌شود؛ کیفیت دیگری را از «کیفیت» انتخاب کن."
+                buffering = false; showControls = true
+            }
+        } else if (errorRetries < 3) {
             errorRetries++
             note = "قطع شد؛ تلاش دوباره $errorRetries از ۳…"
             delay(2000L * errorRetries)
-            if (exited) return@LaunchedEffect
+            // کاربر در این فاصله منبع را عوض کرده؛ تلاش قدیمی پخش تازه را قطع نکند
+            if (exited || tvSourceKey(currentSource) != errKey) return@LaunchedEffect
             val uri = currentUri
             if (uri != null) setMedia(uri, pos) else loadSource(currentSource, pos)
         } else {
