@@ -163,7 +163,11 @@ fun TvApp() {
         }
         else -> {
             BackHandler(enabled = tab != TvTab.HOME) { tab = TvTab.HOME }
-            Row(Modifier.fillMaxSize()) {
+            if (tab == TvTab.SEARCH) {
+                // جستجو تمام‌صفحه و بدون نوار کناری است، عین طرح تأییدشده؛
+                // برگشت با ریموت به خانه برمی‌گردد.
+                SearchScreen { detailStack = listOf(it) }
+            } else Row(Modifier.fillMaxSize()) {
                 Sidebar(tab) { tab = it }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     when (tab) {
@@ -674,7 +678,9 @@ fun PosterCard(movie: Movie, subtitle: String = "", onClick: () -> Unit) {
     }
 }
 
-// ---------- جستجو با صفحه‌کلید ریموت (طرح تأییدشده محمد) ----------
+// ---------- جستجو با صفحه‌کلید ریموت (دقیقاً طرح تأییدشده محمد) ----------
+// طرح در ابعاد ۱۹۲۰×۱۰۸۰ کشیده شده؛ تلویزیون معمولاً ۹۶۰×۵۴۰dp است،
+// پس همه اندازه‌ها با مقیاس واقعی صفحه حساب می‌شوند تا چیدمان عین طرح بماند.
 
 @Composable
 fun SearchScreen(open: (Movie) -> Unit) {
@@ -690,6 +696,8 @@ fun SearchScreen(open: (Movie) -> Unit) {
             .split("\n").filter { it.isNotBlank() })
     }
     var searchGen by remember { mutableIntStateOf(0) }
+    val firstKeyFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstKeyFocus.requestFocus() } }
 
     fun doSearch(q0: String = query, saveRecent: Boolean = true) {
         val q = q0.trim()
@@ -737,209 +745,235 @@ fun SearchScreen(open: (Movie) -> Unit) {
         }
     }
 
-    Row(Modifier.fillMaxSize().padding(28.dp)) {
-        // پنل جستجو و صفحه‌کلید (سمت راست در چیدمان راست‌به‌چپ)
-        Column(
-            Modifier.width(452.dp).fillMaxHeight()
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xFF101014))
-                .border(1.dp, Color(0xFF232329), RoundedCornerShape(24.dp))
-                .padding(26.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("جستجو", color = Color.White, fontFamily = Vazir,
-                    fontWeight = FontWeight.Bold, fontSize = 30.sp)
-                Spacer(Modifier.weight(1f))
-                // انتخاب زبان صفحه‌کلید
-                listOf(true to "فارسی", false to "English").forEach { (fa, label) ->
-                    val active = persianKeys == fa
-                    TvFocusable(shape = RoundedCornerShape(10.dp),
-                        onClick = { persianKeys = fa }) { focused ->
-                        Box(
-                            Modifier.background(
-                                if (active) Red else Color(0xFF1C1C20),
-                                RoundedCornerShape(10.dp))
-                                .padding(horizontal = 18.dp, vertical = 9.dp),
-                        ) {
-                            Text(label, color = Color.White, fontFamily = Vazir,
-                                fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Text("نام فیلم یا سریال را تایپ کن", color = Silver, fontFamily = Vazir,
-                fontSize = 16.sp)
-            Spacer(Modifier.height(16.dp))
-            // کادر متن جستجو با حاشیه قرمز
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF0B0B0E))
-                    .border(2.dp, Red, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 18.dp, vertical = 15.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF050506))) {
+        // مقیاس طرح: واحدها بر مبنای صفحه ۹۶۰×۵۴۰dp (نصف پیکسل‌های طرح)
+        val s = minOf(maxWidth.value / 960f, maxHeight.value / 540f)
+        fun d(v: Float) = (v * s).dp
+        fun f(v: Float) = (v * s).sp
+
+        Row(Modifier.fillMaxSize().padding(horizontal = d(28f), vertical = d(22f))) {
+            // پنل جستجو و صفحه‌کلید (سمت راست، عین طرح؛ بدون نوار کناری)
+            Column(
+                Modifier.width(d(280f)).fillMaxHeight()
+                    .clip(RoundedCornerShape(d(14f)))
+                    .background(Color(0xFF101014))
+                    .border(d(1f), Color(0xFF232329), RoundedCornerShape(d(14f)))
+                    .padding(horizontal = d(22f), vertical = d(20f)),
             ) {
-                Icon(Icons.Filled.Search, null, tint = Silver,
-                    modifier = Modifier.size(26.dp))
-                Spacer(Modifier.width(12.dp))
-                Text(query.ifBlank { "…" },
-                    color = if (query.isBlank()) Silver else Color.White,
-                    fontFamily = Vazir, fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
-            }
-            Spacer(Modifier.height(18.dp))
-            val rows = if (persianKeys) listOf(
-                "1234567890", "ضصثقفغعهخحج", "شسیبلاتنمک", "ظطزرذدپو",
-            ) else listOf(
-                "1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM",
-            )
-            rows.forEach { row ->
-                Row(Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    // صفحه‌کلید همیشه چپ‌به‌راست چیده می‌شود
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("جستجو", color = Color.White, fontFamily = Vazir,
+                        fontWeight = FontWeight.Bold, fontSize = f(20f))
+                    Spacer(Modifier.weight(1f))
+                    // انتخاب زبان صفحه‌کلید: English چپ، فارسی کنارش (مثل طرح)
+                    listOf(true to "فارسی", false to "English").forEach { (fa, label) ->
+                        val active = persianKeys == fa
+                        TvFocusable(shape = RoundedCornerShape(d(6f)),
+                            onClick = { persianKeys = fa }) { focused ->
+                            Box(
+                                Modifier.background(
+                                    if (active) Red else Color(0xFF1C1C20),
+                                    RoundedCornerShape(d(6f)))
+                                    .padding(horizontal = d(11f), vertical = d(5f)),
+                            ) {
+                                Text(label, color = Color.White, fontFamily = Vazir,
+                                    fontWeight = FontWeight.Bold, fontSize = f(12f),
+                                    maxLines = 1)
+                            }
+                        }
+                        Spacer(Modifier.width(d(5f)))
+                    }
+                }
+                Spacer(Modifier.height(d(4f)))
+                Text("نام فیلم یا سریال را تایپ کن", color = Silver, fontFamily = Vazir,
+                    fontSize = f(13f))
+                Spacer(Modifier.height(d(12f)))
+                // کادر متن: متن انگلیسی چپ‌چین با کرسر قرمز، ذره‌بین سمت راست (مثل طرح)
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(
+                        Modifier.fillMaxWidth().height(d(36f))
+                            .clip(RoundedCornerShape(d(7f)))
+                            .background(Color(0xFF0B0B0E))
+                            .border(d(1.2f), Red, RoundedCornerShape(d(7f)))
+                            .padding(horizontal = d(11f)),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(query,
+                            color = Color.White,
+                            fontFamily = Vazir, fontWeight = FontWeight.Bold,
+                            fontSize = f(15f), maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = if (persianKeys) TextAlign.Right else TextAlign.Left,
+                            modifier = Modifier.weight(1f, fill = false))
+                        if (!persianKeys) {
+                            Spacer(Modifier.width(d(3f)))
+                            Box(Modifier.width(d(1.6f)).height(d(17f)).background(Red))
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Icon(Icons.Filled.Search, null, tint = Silver,
+                            modifier = Modifier.size(d(17f)))
+                    }
+                }
+                Spacer(Modifier.height(d(13f)))
+                val rows = if (persianKeys) listOf(
+                    "1234567890", "ضصثقفغعهخحج", "شسیبلاتنمک", "ظطزرذدپو",
+                ) else listOf(
+                    "1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM",
+                )
+                rows.forEachIndexed { rowIdx, row ->
+                    // کیبورد انگلیسی چپ‌به‌راست و فارسی راست‌به‌چپ چیده می‌شود؛
+                    // جهت باید روی خود ردیف اعمال شود، وگرنه حروف وارونه می‌شوند.
                     CompositionLocalProvider(
-                        LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        row.forEach { ch ->
-                            TvFocusable(
-                                Modifier.weight(1f).height(54.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                onClick = {
-                                    query += if (persianKeys) ch
-                                        else ch.lowercaseChar()
-                                }) { focused ->
-                                Box(
-                                    Modifier.fillMaxSize().background(
-                                        if (focused) Red else Color(0xFF1B1B20),
-                                        RoundedCornerShape(10.dp)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(ch.toString(), color = Color.White,
-                                        fontFamily = Vazir,
-                                        fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                        LocalLayoutDirection provides
+                            if (persianKeys) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+                        Row(Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(d(4f))) {
+                            // تورفتگی ردیف‌های سوم و چهارم مثل کیبورد واقعی و طرح
+                            if (rowIdx == 2) Spacer(Modifier.weight(0.55f))
+                            if (rowIdx == 3) Spacer(Modifier.weight(1.15f))
+                            row.forEach { ch ->
+                                TvFocusable(
+                                    Modifier.weight(1f).height(d(32f)),
+                                    shape = RoundedCornerShape(d(5f)),
+                                    focusRequester =
+                                        if (rowIdx == 1 && ch == row.first())
+                                            firstKeyFocus else null,
+                                    onClick = {
+                                        query += if (persianKeys) ch
+                                            else ch.lowercaseChar()
+                                    }) { focused ->
+                                    Box(
+                                        Modifier.fillMaxSize().background(
+                                            if (focused) Red else Color(0xFF1B1B20),
+                                            RoundedCornerShape(d(5f))),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(ch.toString(), color = Color.White,
+                                            fontFamily = Vazir,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = f(14f), maxLines = 1)
+                                    }
                                 }
                             }
+                            if (rowIdx == 3) Spacer(Modifier.weight(1.15f))
                         }
                     }
+                    Spacer(Modifier.height(d(5f)))
                 }
-                Spacer(Modifier.height(8.dp))
-            }
-            Row(Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                listOf<Triple<String, ImageVector?, () -> Unit>>(
-                    Triple("پاک کردن", null) {
-                        query = ""; results = emptyList(); searched = false
-                    },
-                    Triple("حذف", Icons.Filled.Backspace) { query = query.dropLast(1) },
-                    Triple("فاصله", null) { query += " " },
-                ).forEach { (label, icon, act) ->
-                    TvFocusable(Modifier.weight(1f).height(54.dp),
-                        shape = RoundedCornerShape(10.dp), onClick = act) { focused ->
-                        Row(
-                            Modifier.fillMaxSize().background(
-                                if (focused) Color(0xFF2A2A2E) else Color(0xFF1B1B20),
-                                RoundedCornerShape(10.dp)),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (icon != null) {
-                                Icon(icon, null, tint = Color.White,
-                                    modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(7.dp))
+                Spacer(Modifier.height(d(3f)))
+                // فاصله پهن سمت چپ، حذف وسط، پاک کردن سمت راست (مثل طرح)
+                Row(Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(d(5f))) {
+                    listOf<Triple<String, Float, () -> Unit>>(
+                        Triple("پاک کردن", 1.05f) {
+                            query = ""; results = emptyList(); searched = false
+                        },
+                        Triple("حذف", 0.95f) { query = query.dropLast(1) },
+                        Triple("فاصله", 1.6f) { query += " " },
+                    ).forEach { (label, w, act) ->
+                        TvFocusable(Modifier.weight(w).height(d(32f)),
+                            shape = RoundedCornerShape(d(6f)), onClick = act) { focused ->
+                            Box(
+                                Modifier.fillMaxSize().background(
+                                    if (focused) Color(0xFF2A2A2E) else Color(0xFF1B1B20),
+                                    RoundedCornerShape(d(6f))),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(label, color = Color.White, fontFamily = Vazir,
+                                    fontWeight = FontWeight.Bold, fontSize = f(13f),
+                                    maxLines = 1)
                             }
-                            Text(label, color = Color.White, fontFamily = Vazir,
-                                fontWeight = FontWeight.Bold, fontSize = 17.sp)
                         }
                     }
                 }
-            }
-            Spacer(Modifier.height(14.dp))
-            TvFocusable(Modifier.fillMaxWidth().height(62.dp),
-                shape = RoundedCornerShape(14.dp),
-                onClick = { doSearch() }) { focused ->
-                Box(
-                    Modifier.fillMaxSize().background(Red, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(if (busy) "در حال جستجو…" else "جستجو",
-                        color = Color.White, fontFamily = Vazir,
-                        fontWeight = FontWeight.Bold, fontSize = 21.sp)
+                Spacer(Modifier.height(d(10f)))
+                TvFocusable(Modifier.fillMaxWidth().height(d(36f)),
+                    shape = RoundedCornerShape(d(7f)),
+                    onClick = { doSearch() }) { focused ->
+                    Box(
+                        Modifier.fillMaxSize().background(Red, RoundedCornerShape(d(7f))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(if (busy) "در حال جستجو…" else "جستجو",
+                            color = Color.White, fontFamily = Vazir,
+                            fontWeight = FontWeight.Bold, fontSize = f(15f), maxLines = 1)
+                    }
                 }
-            }
-            Spacer(Modifier.height(12.dp))
-            Text("با ریموت حرکت کن؛ نتایج خودکار به‌روز می‌شوند",
-                color = Silver, fontFamily = Vazir, fontSize = 14.sp)
-            if (recent.isNotEmpty()) {
-                Spacer(Modifier.height(18.dp))
-                HorizontalDivider(color = Color(0xFF232329))
-                Spacer(Modifier.height(14.dp))
-                Text("جستجوهای اخیر", color = Color.White, fontFamily = Vazir,
-                    fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Spacer(Modifier.height(10.dp))
-                // چیپ‌های جستجوی اخیر، چندردیفه
-                recent.chunked(3).forEach { chunk ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        chunk.forEach { term ->
+                Spacer(Modifier.height(d(9f)))
+                Text("با ریموت حرکت کن؛ نتایج خودکار به‌روز می‌شوند",
+                    color = Silver, fontFamily = Vazir, fontSize = f(11f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth())
+                if (recent.isNotEmpty()) {
+                    Spacer(Modifier.height(d(12f)))
+                    HorizontalDivider(color = Color(0xFF232329))
+                    Spacer(Modifier.height(d(10f)))
+                    Text("جستجوهای اخیر", color = Color.White, fontFamily = Vazir,
+                        fontWeight = FontWeight.Bold, fontSize = f(13f))
+                    Spacer(Modifier.height(d(8f)))
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(d(5f)),
+                        verticalArrangement = Arrangement.spacedBy(d(5f)),
+                    ) {
+                        recent.take(5).forEach { term ->
                             TvFocusable(shape = RoundedCornerShape(50),
                                 onClick = { query = term; doSearch(term) }) { focused ->
                                 Box(
                                     Modifier.background(
                                         if (focused) Red else Color(0xFF1B1B20),
                                         RoundedCornerShape(50))
-                                        .border(1.dp, Color(0xFF2C2C33),
+                                        .border(d(1f), Color(0xFF2C2C33),
                                             RoundedCornerShape(50))
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                        .padding(horizontal = d(10f), vertical = d(4f)),
                                 ) {
                                     Text(term, color = Color.White, fontFamily = Vazir,
-                                        fontSize = 15.sp, maxLines = 1)
+                                        fontSize = f(12f), maxLines = 1)
                                 }
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
                 }
             }
-        }
-        Spacer(Modifier.width(30.dp))
-        // نتایج جستجو
-        Column(Modifier.weight(1f).fillMaxHeight()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("نتایج جستجو", color = Color.White, fontFamily = Vazir,
-                    fontWeight = FontWeight.Bold, fontSize = 28.sp)
-                if (results.isNotEmpty()) {
-                    Spacer(Modifier.width(14.dp))
-                    Text("${faDigits(results.size)} عنوان", color = Silver,
-                        fontFamily = Vazir, fontSize = 17.sp)
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    busy && results.isEmpty() ->
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = Red)
-                        }
-                    results.isNotEmpty() -> LazyVerticalGrid(
-                        columns = GridCells.Adaptive(176.dp),
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(20.dp),
-                        contentPadding = PaddingValues(6.dp),
-                    ) {
-                        items(results, key = { it.id + it.isTv }) { m ->
-                            SearchResultCard(m) { open(m) }
-                        }
+            Spacer(Modifier.width(d(22f)))
+            // نتایج جستجو: شبکه پنج‌ستونه عین طرح
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("نتایج جستجو", color = Color.White, fontFamily = Vazir,
+                        fontWeight = FontWeight.Bold, fontSize = f(20f))
+                    if (results.isNotEmpty()) {
+                        Spacer(Modifier.width(d(7f)))
+                        Text("·  ${faDigits(results.size)} عنوان", color = Silver,
+                            fontFamily = Vazir, fontSize = f(13f))
                     }
-                    searched ->
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("چیزی پیدا نشد", color = Silver, fontFamily = Vazir,
-                                fontSize = 21.sp)
+                }
+                Spacer(Modifier.height(d(14f)))
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        busy && results.isEmpty() ->
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = Red)
+                            }
+                        results.isNotEmpty() -> LazyVerticalGrid(
+                            columns = GridCells.Fixed(5),
+                            horizontalArrangement = Arrangement.spacedBy(d(12f)),
+                            verticalArrangement = Arrangement.spacedBy(d(16f)),
+                            contentPadding = PaddingValues(d(3f)),
+                        ) {
+                            items(results, key = { it.id + it.isTv }) { m ->
+                                SearchResultCard(m, s) { open(m) }
+                            }
                         }
-                    else ->
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("با ریموت تایپ کن؛ نتایج اینجا می‌آیند",
-                                color = Silver, fontFamily = Vazir, fontSize = 20.sp)
-                        }
+                        searched ->
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("چیزی پیدا نشد", color = Silver, fontFamily = Vazir,
+                                    fontSize = f(15f))
+                            }
+                        else ->
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("با ریموت تایپ کن؛ نتایج اینجا می‌آیند",
+                                    color = Silver, fontFamily = Vazir, fontSize = f(14f))
+                            }
+                    }
                 }
             }
         }
@@ -947,38 +981,48 @@ fun SearchScreen(open: (Movie) -> Unit) {
 }
 
 @Composable
-fun SearchResultCard(movie: Movie, onClick: () -> Unit) {
-    TvFocusable(Modifier.width(168.dp), onClick = onClick) { focused ->
-        Column {
-            Box {
-                Poster(movie.poster,
-                    Modifier.width(168.dp).height(252.dp)
-                        .clip(RoundedCornerShape(14.dp)))
-                if (movie.rating > 0) {
-                    Box(
-                        Modifier.align(Alignment.TopStart).padding(8.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.72f))
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                    ) {
-                        Text("%.1f".format(movie.rating),
-                            color = Color(0xFFFFC94D), fontFamily = Vazir,
-                            fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    }
+fun SearchResultCard(movie: Movie, s: Float, onClick: () -> Unit) {
+    fun d(v: Float) = (v * s).dp
+    fun f(v: Float) = (v * s).sp
+    var focused by remember { mutableStateOf(false) }
+    Column(
+        Modifier.scale(if (focused) 1.03f else 1f)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable { onClick() }
+    ) {
+        Box {
+            Poster(movie.poster,
+                Modifier.fillMaxWidth().aspectRatio(0.67f)
+                    .clip(RoundedCornerShape(d(8f)))
+                    .border(if (focused) d(1.6f) else 0.dp,
+                        if (focused) Red else Color.Transparent,
+                        RoundedCornerShape(d(8f))))
+            if (movie.rating > 0) {
+                Box(
+                    Modifier.align(Alignment.TopStart).padding(d(6f))
+                        .clip(RoundedCornerShape(d(4f)))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = d(7f), vertical = d(2.5f)),
+                ) {
+                    Text("%.1f".format(movie.rating),
+                        color = Color(0xFFFFC94D), fontFamily = Vazir,
+                        fontWeight = FontWeight.Bold, fontSize = f(12f), maxLines = 1)
                 }
             }
-            Spacer(Modifier.height(9.dp))
-            Text(movie.title,
-                color = if (focused) Color.White else Color(0xFFE6E6EA),
-                fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 16.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val en = movie.englishTitle.ifBlank { movie.originalTitle }
-            Text(
-                listOf(en, if (movie.year > 0) movie.year.toString() else "")
-                    .filter { it.isNotBlank() }.joinToString(" · "),
-                color = Silver, fontFamily = Vazir, fontSize = 14.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        Spacer(Modifier.height(d(7f)))
+        Text(movie.title,
+            color = if (focused) Color.White else Color(0xFFE6E6EA),
+            fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = f(14f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth())
+        val en = movie.englishTitle.ifBlank { movie.originalTitle }
+        Text(
+            listOf(en, if (movie.year > 0) movie.year.toString() else "")
+                .filter { it.isNotBlank() }.joinToString(" · "),
+            color = Silver, fontFamily = Vazir, fontSize = f(12f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth())
     }
 }
 

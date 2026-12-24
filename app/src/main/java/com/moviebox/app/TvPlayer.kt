@@ -184,6 +184,10 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             .build()
     }
 
+    // پلیر جاری؛ افکت‌های یک‌باره نباید به پلیر اول (که با تلاش تازه
+    // آزاد می‌شود) بچسبند، وگرنه تایمرها روی 00:00 می‌مانند
+    val currentPlayer by rememberUpdatedState(player)
+
     // مدیای در انتظار روی پلیر تازه سوار می‌شود (مثل گوشی که مدیا هنگام
     // ساخت پلیر تنظیم می‌شود، نه با ریست‌کردن پلیر قبلی)
     LaunchedEffect(player) {
@@ -402,13 +406,13 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                     // وسط بافر اولیه پخش را از اول شروع نکن؛ صبر کن پخش
                     // راه بیفتد، بعد زیرنویس را از همان موقعیت وصل کن
                     var waited = 0
-                    while (!exited && player.playbackState != Player.STATE_READY &&
+                    while (!exited && currentPlayer.playbackState != Player.STATE_READY &&
                         waited < 60) {
                         delay(500); waited++
                     }
-                    if (!exited && player.playbackState == Player.STATE_READY &&
+                    if (!exited && currentPlayer.playbackState == Player.STATE_READY &&
                         currentUri == uri) {
-                        setMedia(uri, player.currentPosition)
+                        setMedia(uri, currentPlayer.currentPosition)
                     }
                 }
             }
@@ -559,7 +563,10 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     }
 
     // پایش وضعیت + تشخیص گیرکردن و سقوط خودکار (مثل گوشی)
-    LaunchedEffect(Unit) {
+    // کلید افکت خود پلیر است: با هر تلاش تازه پلیر عوض می‌شود و حلقه
+    // باید موقعیت/مدت را از پلیر جاری بخواند، نه پلیر آزادشده اول
+    // (علت ماندن تایمرهای دو طرف روی 00:00 در نسخه ۲٫۶).
+    LaunchedEffect(player) {
         var bufferingSince = 0L
         var saveCounter = 0
         while (true) {
