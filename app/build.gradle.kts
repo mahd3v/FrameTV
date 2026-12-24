@@ -7,12 +7,12 @@ android {
     namespace = "com.moviebox.app"
     compileSdk = 34
     defaultConfig {
-        applicationId = "com.moviebox.app.tv"
+        applicationId = "com.moviebox.app.tv.beta"
         minSdk = 21
         targetSdk = 34
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
-        versionCode = 19
-        versionName = "2.9"
+        versionCode = 20
+        versionName = "3.0-beta.1"
     }
     signingConfigs {
         create("moviebox") {
@@ -30,12 +30,13 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
-    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 }
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-compose:1.9.2")
     implementation(platform("androidx.compose:compose-bom:2024.09.00"))
@@ -51,6 +52,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.work:work-runtime-ktx:2.9.0")
     implementation("com.frostwire:jlibtorrent:1.2.0.18")
     implementation("com.frostwire:jlibtorrent-android-arm64:1.2.0.18")
     implementation("com.frostwire:jlibtorrent-android-arm:1.2.0.18")

@@ -61,15 +61,17 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 @Composable
 fun DetailScreen(movie0: Movie, onBack: () -> Unit, onPlay: (PlayReq) -> Unit,
-                 open: (Movie) -> Unit) {
+                 open: (Movie) -> Unit,
+                 onSmart: (Movie, Int, Int) -> Unit = { _, _, _ -> }) {
     key(movie0.id, movie0.isTv) {
-        DetailInner(movie0, onBack, onPlay, open)
+        DetailInner(movie0, onBack, onPlay, open, onSmart)
     }
 }
 
 @Composable
 private fun DetailInner(movie0: Movie, onBack: () -> Unit, onPlay: (PlayReq) -> Unit,
-                        open: (Movie) -> Unit) {
+                        open: (Movie) -> Unit,
+                        onSmart: (Movie, Int, Int) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val cachedDetail = remember { FrameCache.loadDetail(ctx, movie0) }
@@ -441,6 +443,17 @@ private fun DetailInner(movie0: Movie, onBack: () -> Unit, onPlay: (PlayReq) -> 
                 }
                 Row(Modifier.align(Alignment.TopEnd).padding(28.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvFocusable(shape = CircleShape, onClick = {
+                        onSmart(movie, if (movie.isTv) season else 0,
+                            if (movie.isTv) selectedEp?.number ?: 0 else 0)
+                    }) { focused ->
+                        Box(Modifier.size(62.dp).background(
+                            if (focused) Red else Color.Black.copy(alpha = 0.55f), CircleShape),
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Notifications, "اعلان هوشمند",
+                                tint = Color.White, modifier = Modifier.size(32.dp))
+                        }
+                    }
                     TvFocusable(shape = CircleShape, onClick = { showShare = true }) { focused ->
                         Box(Modifier.size(62.dp).background(
                             if (focused) Red else Color.Black.copy(alpha = 0.55f), CircleShape),

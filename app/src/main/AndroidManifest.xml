@@ -3,12 +3,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- اپ مخصوص تلویزیون است؛ برای ریموت طراحی شده، لمس لازم ندارد -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
-    <application android:label="FRAME" android:icon="@mipmap/ic_launcher"
+    <application android:label="FRAME TV BETA" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:banner="@drawable/tv_banner"
         android:theme="@style/Theme.MovieBox" android:usesCleartextTraffic="true"
@@ -23,7 +24,7 @@
             </intent-filter>
         </activity>
         <provider android:name="androidx.core.content.FileProvider"
-            android:authorities="com.moviebox.app.tv.files"
+            android:authorities="com.moviebox.app.tv.beta.files"
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />

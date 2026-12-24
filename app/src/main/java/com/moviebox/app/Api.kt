@@ -27,10 +27,19 @@ data class Source(
     val encode: String = "",
 ) {
     val isDirect get() = url.isNotBlank()
-    val encodeLabel: String get() = encode.ifBlank { Api.encodeLabel(name, url, quality) }
+    /** برچسب نوع واقعی فایل؛ اگر از نام/لینک معلوم نباشد خالی می‌ماند. */
+    val encodeLabel: String get() = Api.mergeEncodeLabel(encode, name, url, quality)
 }
 data class CastMember(val name: String, val photo: String = "")
-data class Subtitle(val id: String, val lang: String, val name: String, val downloads: Int, val fileId: Int)
+data class Subtitle(
+    val id: String, val lang: String, val name: String, val downloads: Int, val fileId: Int,
+    val release: String = "", val year: Int = 0, val season: Int = 0, val episode: Int = 0,
+    val featureTitle: String = "", val trusted: Boolean = false,
+    val hearingImpaired: Boolean = false, val machineTranslated: Boolean = false,
+    val aiTranslated: Boolean = false, val fps: Double = 0.0, val rating: Double = 0.0,
+    val matchScore: Int = 0, val matchReason: String = "",
+)
+data class SubtitleSearchResult(val items: List<Subtitle>, val error: String = "")
 
 object Prefs {
     // کلیدهای پیش‌فرض TMDB و OpenSubtitles داخل اپ‌اند تا کاربر مجبور نباشد خودش کلید بگیرد؛
@@ -270,7 +279,6 @@ object Api {
                 quality = t.optString("quality"), size = t.optString("size"),
                 seeds = t.optInt("seeds"), peers = t.optInt("peers"),
                 magnet = magnet(hash, m.optString("title_long")), provider = "YTS",
-                encode = encodeLabel(t.optString("type")),
             )
         }
         val genres = mutableListOf<String>()
@@ -517,7 +525,6 @@ object Api {
                 seeds = t.optString("seeders").toIntOrNull() ?: 0,
                 peers = t.optString("leechers").toIntOrNull() ?: 0,
                 magnet = magnet(hash, name), provider = "Apibay",
-                encode = encodeLabel(name),
             )
         }
         return out.sortedByDescending { it.seeds }.take(25)
@@ -531,30 +538,174 @@ object Api {
 
     // ---------- زیرنویس OpenSubtitles ----------
     // کلید پیش‌فرض داخل اپ است؛ کلید تنظیمات، اگر وارد شود، جای آن را می‌گیرد.
-    fun subtitles(imdb: String, title: String, apiKey: String = ""): List<Subtitle> {
-        val numeric = imdb.removePrefix("tt").trimStart('0')
-        val url = if (numeric.isNotBlank())
-            "https://api.opensubtitles.com/api/v1/subtitles?imdb_id=$numeric&languages=fa,en&order_by=download_count"
-        else "https://api.opensubtitles.com/api/v1/subtitles?query=" + URLEncoder.encode(title, "UTF-8") +
-            "&languages=fa,en&order_by=download_count"
-        val headers = if (apiKey.isBlank()) mapOf("Accept" to "application/json")
-            else mapOf("Accept" to "application/json", "Api-Key" to apiKey)
-        val s = get(url, headers) ?: return emptyList()
-        val arr = runCatching { JSONObject(s).optJSONArray("data") }.getOrNull() ?: return emptyList()
+    private fun openSubtitlesUrl(params: Map<String, String>): String =
+        "https://api.opensubtitles.com/api/v1/subtitles?" + params.entries
+            .filter { it.value.isNotBlank() }
+            .joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, "UTF-8") }
+
+    private fun fetchSubtitles(params: Map<String, String>, apiKey: String): SubtitleSearchResult {
+        if (apiKey.isBlank()) return SubtitleSearchResult(emptyList(), "کلید زیرنویس در دسترس نیست.")
+        val body = get(openSubtitlesUrl(params), mapOf(
+            "Accept" to "application/json", "Api-Key" to apiKey)) ?: return SubtitleSearchResult(
+            emptyList(), "ارتباط با OpenSubtitles برقرار نشد؛ اینترنت یا فیلترشکن را بررسی کن.")
+        val arr = runCatching { JSONObject(body).optJSONArray("data") }.getOrNull()
+            ?: return SubtitleSearchResult(emptyList(), "پاسخ OpenSubtitles خوانا نبود.")
         val out = mutableListOf<Subtitle>()
         for (i in 0 until arr.length()) {
             val a = arr.optJSONObject(i)?.optJSONObject("attributes") ?: continue
             val files = a.optJSONArray("files") ?: continue
             val f0 = files.optJSONObject(0) ?: continue
             if (f0.optInt("file_id") <= 0) continue
-            if (a.optString("language") !in listOf("fa", "en")) continue
+            val feature = a.optJSONObject("feature_details")
             out += Subtitle(
                 id = a.optString("subtitle_id"), lang = a.optString("language"),
-                name = f0.optString("file_name", a.optString("release")),
+                name = f0.optString("file_name").ifBlank { a.optString("release") },
                 downloads = a.optInt("download_count"), fileId = f0.optInt("file_id"),
+                release = a.optString("release"),
+                year = feature?.optInt("year") ?: 0,
+                season = feature?.optInt("season_number") ?: 0,
+                episode = feature?.optInt("episode_number") ?: 0,
+                featureTitle = feature?.optString("title").orEmpty()
+                    .ifBlank { feature?.optString("movie_name").orEmpty() }
+                    .ifBlank { feature?.optString("parent_title").orEmpty() },
+                trusted = a.optBoolean("from_trusted"),
+                hearingImpaired = a.optBoolean("hearing_impaired"),
+                machineTranslated = a.optBoolean("machine_translated"),
+                aiTranslated = a.optBoolean("ai_translated"),
+                fps = a.optDouble("fps").takeIf { it.isFinite() } ?: 0.0,
+                rating = a.optDouble("ratings").takeIf { it.isFinite() } ?: 0.0,
             )
         }
-        return out.sortedWith(compareByDescending<Subtitle> { it.lang == "fa" }.thenByDescending { it.downloads }).take(30)
+        return SubtitleSearchResult(out.distinctBy { it.fileId })
+    }
+
+    private fun subtitleTokens(text: String): Set<String> =
+        normTitle(text).split(' ').filter { it.length > 1 }.toSet()
+
+    /** امتیاز تطابق زیرنویس با نسخه در حال پخش؛ فقط از داده واقعی نام/ریلیز ساخته می‌شود. */
+    internal fun rankSubtitle(
+        sub: Subtitle, titles: List<String>, year: Int, season: Int, episode: Int,
+        quality: String, encode: String, sourceName: String,
+    ): Subtitle {
+        val hay = normTitle(listOf(sub.name, sub.release, sub.featureTitle).joinToString(" "))
+        val hayTokens = subtitleTokens(hay)
+        var score = when (sub.lang) { "fa" -> 52; "en" -> 14; else -> 4 }
+        val reasons = mutableListOf<String>()
+        if (sub.lang == "fa") reasons += "فارسی"
+        val titleHit = titles.map(::subtitleTokens).filter { it.isNotEmpty() }
+            .maxOfOrNull { tokens -> tokens.count { it in hayTokens }.toFloat() / tokens.size } ?: 0f
+        if (titleHit > 0f) {
+            score += (titleHit * 24).toInt()
+            if (titleHit >= 0.6f) reasons += "عنوان دقیق"
+        }
+        if (year > 0 && (sub.year == year || hayTokens.contains(year.toString()))) {
+            score += 10; reasons += "سال $year"
+        }
+        if (season > 0 && episode > 0) {
+            val epTag = "s%02de%02d".format(season, episode)
+            if (sub.season == season && sub.episode == episode || hay.replace(" ", "").contains(epTag)) {
+                score += 24; reasons += "فصل $season قسمت $episode"
+            } else if (sub.season > 0 || sub.episode > 0) score -= 18
+        }
+        val qualityToken = Regex("(2160|1440|1080|720|576|480|360)p", RegexOption.IGNORE_CASE)
+            .find(quality + " " + sourceName)?.value?.lowercase()
+        if (!qualityToken.isNullOrBlank() && hay.replace(" ", "").contains(qualityToken)) {
+            score += 14; reasons += qualityToken
+        }
+        val encodeTokens = listOf("web dl", "webrip", "bluray", "bdrip", "brrip", "hdtv",
+            "web hd", "hdrip", "dvdrip", "remux", "hdts", "hdtc", "cam")
+        val wantedEncode = encodeTokens.firstOrNull {
+            normTitle(encode + " " + sourceName).contains(it)
+        }
+        if (wantedEncode != null && hay.contains(wantedEncode)) {
+            score += 10; reasons += wantedEncode.replace(" ", "-").uppercase()
+        }
+        // گروه ریلیزِ انتهای نام منبع، اگر در نام زیرنویس هم باشد، نشانه هم‌زمانی نسخه است.
+        val group = Regex("[-._ ]([A-Za-z0-9]{3,})$").find(
+            sourceName.substringBeforeLast('.'))?.groupValues?.getOrNull(1)?.lowercase()
+        if (!group.isNullOrBlank() && group !in setOf("mkv", "mp4", "avi", "srt") &&
+            hayTokens.contains(group)) {
+            score += 8; reasons += "همان نسخه"
+        }
+        score += kotlin.math.ln((sub.downloads + 1).toDouble()).toInt().coerceAtMost(12)
+        if (sub.trusted) { score += 4; reasons += "منبع معتبر" }
+        if (sub.machineTranslated || sub.aiTranslated) score -= 12
+        if (sub.hearingImpaired) score -= 2
+        return sub.copy(matchScore = score.coerceAtLeast(0),
+            matchReason = reasons.distinct().take(4).joinToString(" • "))
+    }
+
+    /**
+     * جست‌وجوی هوشمند: اول شناسه IMDb عنوان/سریال و فصل‌وقسمت، بعد در صورت خالی بودن
+     * عنوان انگلیسی/اصلی؛ نتیجه‌ها با کیفیت و نوع نسخه در حال پخش رتبه‌بندی می‌شوند.
+     */
+    fun smartSubtitles(
+        movie: Movie, season: Int, episode: Int, quality: String, encode: String,
+        sourceName: String, apiKey: String,
+    ): SubtitleSearchResult {
+        val titles = listOf(movie.englishTitle, movie.originalTitle, movie.title)
+            .filter { it.isNotBlank() }.distinct()
+        val numeric = movie.imdb.removePrefix("tt").trimStart('0')
+        val isEpisode = movie.isTv || season > 0 || episode > 0
+        val attempts = mutableListOf<Map<String, String>>()
+        if (numeric.isNotBlank()) attempts += buildMap {
+            put(if (isEpisode) "parent_imdb_id" else "imdb_id", numeric)
+            if (season > 0) put("season_number", season.toString())
+            if (episode > 0) put("episode_number", episode.toString())
+            put("languages", "fa,en"); put("order_by", "download_count")
+            put("order_direction", "desc")
+        }
+        titles.firstOrNull()?.let { title ->
+            attempts += buildMap {
+                put("query", title)
+                if (!isEpisode && movie.year > 0) put("year", movie.year.toString())
+                if (season > 0) put("season_number", season.toString())
+                if (episode > 0) put("episode_number", episode.toString())
+                put("languages", "fa,en"); put("order_by", "download_count")
+                put("order_direction", "desc")
+            }
+        }
+        var lastError = ""
+        for (params in attempts) {
+            val result = fetchSubtitles(params, apiKey)
+            if (result.items.isNotEmpty()) {
+                return SubtitleSearchResult(result.items.map {
+                    rankSubtitle(it, titles, movie.year, season, episode, quality, encode, sourceName)
+                }.sortedWith(compareByDescending<Subtitle> { it.matchScore }
+                    .thenByDescending { it.downloads }).take(40))
+            }
+            if (result.error.isNotBlank()) lastError = result.error
+        }
+        return SubtitleSearchResult(emptyList(), lastError)
+    }
+
+    /** جست‌وجوی دستی کاربر در OpenSubtitles؛ عبارت و زبان دقیقاً انتخاب خود اوست. */
+    fun manualSubtitles(query: String, languages: String, apiKey: String): SubtitleSearchResult {
+        val q = query.trim()
+        if (q.isBlank()) return SubtitleSearchResult(emptyList(), "عبارت جست‌وجو را بنویس.")
+        val ep = Regex("(?i)\\bS(\\d{1,2})E(\\d{1,3})\\b").find(q)
+        val params = buildMap {
+            put("query", q)
+            if (ep != null) {
+                put("season_number", ep.groupValues[1].toInt().toString())
+                put("episode_number", ep.groupValues[2].toInt().toString())
+            }
+            put("languages", languages.ifBlank { "fa,en" })
+            put("order_by", "download_count"); put("order_direction", "desc")
+        }
+        val result = fetchSubtitles(params, apiKey)
+        if (result.items.isEmpty()) return result
+        val season = ep?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val episode = ep?.groupValues?.get(2)?.toIntOrNull() ?: 0
+        return SubtitleSearchResult(result.items.map {
+            rankSubtitle(it, listOf(q), 0, season, episode, "", "", "")
+        }.sortedWith(compareByDescending<Subtitle> { it.lang == "fa" }
+            .thenByDescending { it.matchScore }.thenByDescending { it.downloads }).take(40))
+    }
+
+    fun subtitles(imdb: String, title: String, apiKey: String = ""): List<Subtitle> {
+        val movie = Movie("", title, 0, 0.0, "", "", "", emptyList(), imdb, 0)
+        return smartSubtitles(movie, 0, 0, "", "", "", apiKey).items
     }
 
     /** دانلود SRT با کلید مؤثر OpenSubtitles؛ فایل ذخیره‌شده یا null */
@@ -765,6 +916,33 @@ object Api {
         return if (season > 0 && ep > 0) season to ep else null
     }
 
+    data class EpisodeAir(val season: Int, val episode: Int,
+                          val airDate: String, val name: String)
+
+    /** قسمت بعدیِ اعلام‌شده سریال از TMDB؛ اگر اعلام نشده باشد null. */
+    fun tmdbNextEpisode(key: String, show: Movie): EpisodeAir? {
+        if (key.isBlank() || !show.id.startsWith("tmdb")) return null
+        val tid = show.id.removePrefix("tmdb")
+        val s = get("https://api.themoviedb.org/3/tv/$tid?api_key=" + key +
+            "&language=fa-IR") ?: return null
+        val next = runCatching { JSONObject(s).optJSONObject("next_episode_to_air") }
+            .getOrNull() ?: return null
+        val season = next.optInt("season_number")
+        val ep = next.optInt("episode_number")
+        if (season <= 0 || ep <= 0) return null
+        return EpisodeAir(season, ep, next.optString("air_date"),
+            next.optString("name"))
+    }
+
+    /** فروش جهانی فیلم از جزئیات TMDB؛ نامعلوم یعنی صفر. */
+    fun tmdbMovieRevenue(key: String, movie: Movie): Long {
+        if (key.isBlank() || !movie.id.startsWith("tmdb")) return 0L
+        val tid = movie.id.removePrefix("tmdb")
+        val s = get("https://api.themoviedb.org/3/movie/$tid?api_key=" + key +
+            "&language=fa-IR", callTimeoutSec = 15) ?: return 0L
+        return runCatching { JSONObject(s).optLong("revenue") }.getOrDefault(0L)
+    }
+
     fun tmdbEpisodes(key: String, show: Movie, season: Int): List<Episode> {
         if (key.isBlank() || !show.id.startsWith("tmdb")) return emptyList()
         val tid = show.id.removePrefix("tmdb")
@@ -792,7 +970,7 @@ object Api {
             val arr = runCatching { JSONObject(s).optJSONArray("results") }.getOrNull() ?: continue
             for (i in 0 until arr.length()) {
                 val m = arr.optJSONObject(i)?.let { parseTmdb(it, movie.isTv) } ?: continue
-                if (m.id != movie.id && !out.containsKey(m.id)) out[m.id] = m
+                if (m.id != movie.id) out.putIfAbsent(m.id, m)
             }
             if (out.size >= 20) break
         }
@@ -826,7 +1004,7 @@ object Api {
                 bases.map { base -> pool.submit<List<Movie>> {
                     if (movie.isTv) tmdbSearchTv(key, base) else tmdbSearch(key, base)
                 } }.flatMap { runCatching { it.get() }.getOrDefault(emptyList()) }
-                    .forEach { if (!found.containsKey(it.id)) found[it.id] = it }
+                    .forEach { found.putIfAbsent(it.id, it) }
             } finally { pool.shutdown() }
         }
         found.values
@@ -837,7 +1015,7 @@ object Api {
                 names.any { name -> baseNorms.any { b -> name == b || name.startsWith("$b ") } }
             }
             .sortedBy { it.year }
-            .forEach { if (!out.containsKey(it.id)) out[it.id] = it }
+            .forEach { out.putIfAbsent(it.id, it) }
         // discover پلکانی: اگر ژانر/زبان خالی بود یا نتیجه کم بود، فیلترها شل‌تر می‌شوند تا ردیف خالی نماند
         if (out.size < 12) {
             val genres = movie.genreIds.take(2).joinToString("%7C")
@@ -862,7 +1040,7 @@ object Api {
                     .filter { it.id != movie.id && it.poster.isNotBlank() }
                     .sortedWith(compareByDescending<Movie> { it.popularity }
                         .thenByDescending { it.rating })
-                    .forEach { if (!out.containsKey(it.id)) out[it.id] = it }
+                    .forEach { out.putIfAbsent(it.id, it) }
             }
         }
         return out.values.take(12)
@@ -1052,8 +1230,7 @@ object Api {
                 val quality = qualityFrom(name) ?: "SD"
                 out += Source(name, quality, humanSize(t.optLong("size_bytes")),
                     t.optInt("seeds"), t.optInt("peers"),
-                    magnetUrl.ifBlank { magnet(hash, name) }, "EZTV",
-                    encode = encodeLabel(name))
+                    magnetUrl.ifBlank { magnet(hash, name) }, "EZTV")
             }
             if (out.isNotEmpty()) break
         }
@@ -1081,6 +1258,67 @@ object Api {
         val cleaned = text.replace(
             Regex("""(?i)4khdhub|hdhub4u|ds4k|4khd"""), " ")
         return Regex("""(?i)(?<![A-Za-z0-9])(4K|UHD)(?![A-Za-z0-9])""").containsMatchIn(cleaned)
+    }
+
+    fun qualityFrom(vararg texts: String): String? {
+        for (text in texts) explicitQuality(text)?.let { return it }
+        for (text in texts) if (standalone4k(text)) return "2160p"
+        return null
+    }
+
+    /** عدد کیفیت منبع (۷۲۰/۱۰۸۰/۲۱۶۰…)؛ نامعلوم یعنی صفر، بدون حدس. */
+    fun qualityNumber(src: Source): Int =
+        qualityFrom(src.quality, src.name, src.url)
+            ?.removeSuffix("p")?.toIntOrNull() ?: 0
+
+    /** حجم متنی منبع به بایت؛ نامعلوم یعنی صفر. */
+    fun parseSizeBytes(size: String): Long =
+        sizeBytes(size).takeIf { it != Long.MAX_VALUE } ?: 0L
+
+    private val warningEncodes = setOf(
+        "HD Camera", "CAM", "HDTS", "TS", "HDTC", "TC", "SCR",
+        "WORKPRINT", "R5", "PreDVD", "WEBCap")
+
+    fun isWarningEncode(src: Source): Boolean {
+        val label = src.encodeLabel
+        return label in warningEncodes ||
+            Regex("""^V[2-9]$""").matches(label) ||
+            warningEncodes.any { Regex("""^${Regex.escape(it)} V[2-9]$""").matches(label) }
+    }
+
+    /**
+     * برچسب ذخیره‌شده در کش قدیمی نباید نسخه پرده‌ای تازه (V2 تا V9) را پنهان کند؛
+     * اگر نام/لینک فعلی V6 دارد و کش فقط HDTC است، نتیجه «HDTC V6» می‌شود.
+     */
+    fun mergeEncodeLabel(stored: String, vararg texts: String): String {
+        val fresh = encodeLabel(*texts)
+        if (stored.isBlank()) return fresh
+        if (fresh.isBlank()) return stored
+        val cam = Regex("""(?<![A-Za-z0-9])(V[2-9])(?![A-Za-z0-9])""")
+            .find(fresh)?.groupValues?.get(1) ?: return stored
+        if (stored.contains(cam)) return stored
+        return if (stored in warningEncodes) "$stored $cam" else fresh
+    }
+
+    /** کیفیت خوب یعنی حداقل کیفیت خواسته‌شده و بدون نسخه دوربینی/TS/TC/SCR. */
+    fun isGoodQuality(src: Source, minQuality: Int): Boolean =
+        !isWarningEncode(src) && qualityNumber(src) >= minQuality &&
+            (minQuality > 0 || qualityNumber(src) > 0)
+
+    private fun sourceText(src: Source): String =
+        (src.quality + " " + src.name + " " + src.url).lowercase()
+
+    fun isPersianDub(src: Source): Boolean {
+        val t = sourceText(src)
+        return t.contains("دوبله") || t.contains("dubbed") || t.contains("/dub/") ||
+            Regex("(?<![a-z])dub(?![a-z])").containsMatchIn(t)
+    }
+
+    fun isPersianHardsub(src: Source): Boolean {
+        val t = sourceText(src)
+        return t.contains("زیرنویس چسبیده") || t.contains("زیرنویس") ||
+            t.contains("farsi.sub") || t.contains("persian.sub") ||
+            t.contains("/sub/") || Regex("(?<![a-z])sub(?![a-z])").containsMatchIn(t)
     }
 
     /**
@@ -1163,21 +1401,28 @@ object Api {
             "DivX" to Regex("""(?i)(?<![A-Za-z0-9])DIVX(?![A-Za-z0-9])"""),
             "ISO" to Regex("""(?i)(?<![A-Za-z0-9])ISO(?![A-Za-z0-9])"""),
         )
-        for (text in texts) {
-            if (text.isBlank()) continue
-            val decoded = runCatching { java.net.URLDecoder.decode(text.replace("+", "%2B"), "UTF-8") }
+        val decodedTexts = texts.filter { it.isNotBlank() }.map { text ->
+            runCatching { java.net.URLDecoder.decode(text.replace("+", "%2B"), "UTF-8") }
                 .getOrDefault(text)
                 // پسوند .ts/.m2ts فایل، برچسب TS (تل‌سینک) نیست
                 .replace(Regex("""[.](?:m2ts|ts)(?=$|[ ?&#])"""), " ")
-            for ((label, re) in patterns) if (re.containsMatchIn(decoded)) return label
         }
-        return ""
-    }
-
-    fun qualityFrom(vararg texts: String): String? {
-        for (text in texts) explicitQuality(text)?.let { return it }
-        for (text in texts) if (standalone4k(text)) return "2160p"
-        return null
+        // نسخه‌های پرده‌ای V2 تا V9 با مرز واژه؛ V60، AV6 و شماره نسخه‌هایی
+        // مثل V6.1 برچسب پرده‌ای نیستند.
+        val camVersion = decodedTexts.firstNotNullOfOrNull { text ->
+            Regex("""(?i)(?<![A-Za-z0-9])V([2-9])(?![A-Za-z0-9]|[._-][0-9])""")
+                .find(text)?.groupValues?.get(1)
+        }?.let { "V$it" }
+        val base = patterns.firstOrNull { (_, re) ->
+            decodedTexts.any { re.containsMatchIn(it) }
+        }?.first ?: ""
+        return when {
+            base.isNotBlank() && camVersion != null && base in warningEncodes ->
+                "$base $camVersion"
+            base.isNotBlank() -> base
+            camVersion != null -> camVersion
+            else -> ""
+        }
     }
 
     private fun sizeBytes(size: String): Long {
@@ -1415,7 +1660,12 @@ object Api {
      * دانلود با ادامه (Range) و تلاش مجدد؛ روی فایل .part می‌نویسد و فقط وقتی کامل شد
      * به dest منتقل می‌کند تا فایل ناقص نصب نشود. خروجی: null یعنی موفق، وگرنه متن خطای فارسی.
      */
+    const val DOWNLOAD_PAUSED = "__frame_download_paused__"
+
     fun downloadWithResume(url: String, dest: File, expectedSize: Long = 0,
+                           headers: Map<String, String> = emptyMap(),
+                           shouldContinue: () -> Boolean = { true },
+                           maxAttempts: Int = 4,
                            onProgress: (done: Long, total: Long) -> Unit = { _, _ -> }): String? {
         val part = File(dest.parentFile, dest.name + ".part")
         dest.parentFile?.mkdirs()
@@ -1430,7 +1680,7 @@ object Api {
             if (moved) return null
         }
         var lastError = "خطای نامشخص"
-        for (attempt in 1..4) {
+        for (attempt in 1..maxAttempts.coerceAtLeast(1)) {
             try {
                 val have = if (part.exists()) part.length() else 0L
                 var contentTotal = 0L
@@ -1439,10 +1689,11 @@ object Api {
                     .header("Cache-Control", "no-cache")
                     .header("Pragma", "no-cache")
                     .header("Accept", "application/octet-stream")
+                headers.forEach { (k, v) -> if (k.isNotBlank()) b.header(k, v) }
                 if (have > 0) b.header("Range", "bytes=$have-")
                 downloadHttp.newCall(b.build()).execute().use { r ->
                     if (r.code == 416 && expectedSize > 0 && have >= expectedSize) return@use
-                    if (!r.isSuccessful) { lastError = "سرور گیت‌هاب پاسخ ${r.code} داد"; return@use }
+                    if (!r.isSuccessful) { lastError = "سرور پاسخ ${r.code} داد"; return@use }
                     val body = r.body ?: run { lastError = "پاسخ خالی از سرور"; return@use }
                     val append = have > 0 && r.code == 206
                     if (!append && have > 0) part.delete()
@@ -1457,6 +1708,7 @@ object Api {
                         java.io.FileOutputStream(part, append).use { out ->
                             val buf = ByteArray(64 * 1024)
                             while (true) {
+                                if (!shouldContinue()) throw InterruptedException("paused")
                                 val n = input.read(buf); if (n < 0) break
                                 out.write(buf, 0, n); done += n
                                 runCatching { onProgress(done, total) }
@@ -1478,23 +1730,26 @@ object Api {
                         part.copyTo(dest, overwrite = true); part.delete(); return null
                     }
                 } else if (got > effectiveExpected) {
-                    part.delete(); lastError = "حجم فایل با نسخه گیت‌هاب نمی‌خواند؛ از نو دانلود می‌شود"
+                    part.delete(); lastError = "حجم فایل با حجم اعلام‌شده نمی‌خواند؛ از نو دانلود می‌شود"
                 } else {
                     lastError = "اتصال وسط دانلود قطع شد (${got / 1048576} از ${effectiveExpected / 1048576} مگابایت آمده)"
                 }
+            } catch (e: InterruptedException) {
+                // توقف کاربر: فایل .part می‌ماند تا ادامه از همان‌جا باشد
+                return DOWNLOAD_PAUSED
             } catch (e: Exception) {
                 lastError = when (e) {
                     is java.net.SocketTimeoutException -> "اینترنت کند است و دانلود تایم‌اوت شد"
-                    is java.net.UnknownHostException -> "به سرور گیت‌هاب وصل نشد (DNS/فیلترینگ؟)"
-                    is javax.net.ssl.SSLException -> "خطای اتصال امن به گیت‌هاب"
+                    is java.net.UnknownHostException -> "به سرور وصل نشد (DNS/فیلترینگ؟)"
+                    is javax.net.ssl.SSLException -> "خطای اتصال امن به سرور"
                     else -> "خطای شبکه: ${e.javaClass.simpleName} ${e.message ?: ""}".trim()
                 }
             }
-            if (attempt < 4) try { Thread.sleep(attempt * 3000L) } catch (e: InterruptedException) {
+            if (attempt < maxAttempts) try { Thread.sleep(attempt * 3000L) } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt(); return "دانلود لغو شد"
             }
         }
-        return "$lastError — دکمه بررسی به‌روزرسانی را دوباره بزن تا از همان‌جا ادامه دهد"
+        return "$lastError — دوباره تلاش کن تا از همان‌جا ادامه دهد"
     }
 
     fun downloadFile(url: String, dest: File, onProgress: (Int) -> Unit): Boolean =

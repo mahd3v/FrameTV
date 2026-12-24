@@ -8,7 +8,9 @@ import android.os.Bundle
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -90,7 +92,7 @@ data class PlayReq(
     val sources: List<Source> = emptyList(),
 )
 
-enum class TvTab { HOME, SEARCH, FAVORITES, ACCOUNT }
+enum class TvTab { HOME, SEARCH, CALENDAR, BOX_OFFICE, FAVORITES, ACCOUNT }
 
 @Composable
 fun TvApp() {
@@ -100,6 +102,24 @@ fun TvApp() {
     var detailStack by remember { mutableStateOf<List<Movie>>(emptyList()) }
     var play by remember { mutableStateOf<PlayReq?>(null) }
     var showSplash by remember { mutableStateOf(true) }
+    // وضعیت تقویم/باکس‌آفیس بین برگشت از جزئیات حفظ می‌شود
+    val calendarState = remember { CalendarUiState() }
+    val boxOfficeState = remember { BoxOfficeUiState() }
+    var smartTarget by remember {
+        mutableStateOf<Triple<Movie, Int, Int>?>(null)
+    }
+    var showNotifications by remember { mutableStateOf(false) }
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            !FavNotify.hasPermission(ctx)) {
+            runCatching {
+                notificationPermission.launch(
+                    android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     // اسپلش: کش قدیمی آپدیت پاک و حالت اتصال (با/بدون فیلترشکن) سنجیده می‌شود؛
     // حساب، علاقه‌مندی و ادامه تماشا دست نمی‌خورند.
@@ -111,6 +131,7 @@ fun TvApp() {
                 FrameCache.clearIfUpdated(ctx)
                 Api.probeMode(Prefs.tmdbKey(ctx))
                 runCatching { TvAccount.pullAndMerge(ctx) }
+                runCatching { FavNotify.schedule(ctx) }
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { /* سنجش شبکه ناموفق نباید ورود را ببندد */ }
@@ -154,12 +175,32 @@ fun TvApp() {
     Box(Modifier.fillMaxSize()) {
     when {
         play != null -> TvPlayer(play!!) { play = null }
+        showNotifications -> {
+            BackHandler { showNotifications = false }
+            TvNotificationCenter(
+                openDetail = {
+                    showNotifications = false
+                    detailStack = listOf(it)
+                },
+                onBack = { showNotifications = false },
+            )
+        }
+        smartTarget != null -> {
+            val target = smartTarget!!
+            BackHandler { smartTarget = null }
+            TvSmartNotificationScreen(
+                target.first, target.second, target.third,
+            ) { smartTarget = null }
+        }
         detailStack.isNotEmpty() -> {
             BackHandler { detailStack = detailStack.dropLast(1) }
             DetailScreen(detailStack.last(),
                 onBack = { detailStack = detailStack.dropLast(1) },
                 onPlay = { play = it },
-                open = { detailStack = detailStack + it })
+                open = { detailStack = detailStack + it },
+                onSmart = { movie, season, episode ->
+                    smartTarget = Triple(movie, season, episode)
+                })
         }
         else -> {
             BackHandler(enabled = tab != TvTab.HOME) { tab = TvTab.HOME }
@@ -173,7 +214,26 @@ fun TvApp() {
                     when (tab) {
                         TvTab.HOME -> HomeScreen(homeTick) { detailStack = listOf(it) }
                         TvTab.SEARCH -> SearchScreen { detailStack = listOf(it) }
-                        TvTab.FAVORITES -> FavoritesScreen { detailStack = listOf(it) }
+                        TvTab.CALENDAR -> TvCalendarScreen(
+                            openDetail = { movie, _, _ ->
+                                detailStack = listOf(movie)
+                            },
+                            openSmart = { movie, season, episode ->
+                                smartTarget = Triple(movie, season, episode)
+                            },
+                            openBoxOffice = { tab = TvTab.BOX_OFFICE },
+                            state = calendarState,
+                        )
+                        TvTab.BOX_OFFICE -> TvBoxOfficeScreen(
+                            openDetail = { detailStack = listOf(it) },
+                            openSmart = { smartTarget = Triple(it, 0, 0) },
+                            openCalendar = { tab = TvTab.CALENDAR },
+                            state = boxOfficeState,
+                        )
+                        TvTab.FAVORITES -> FavoritesScreen(
+                            open = { detailStack = listOf(it) },
+                            openNotifications = { showNotifications = true },
+                        )
                         TvTab.ACCOUNT -> AccountScreen()
                     }
                 }
@@ -311,17 +371,21 @@ fun Sidebar(tab: TvTab, select: (TvTab) -> Unit) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
     Column(
-        Modifier.width(118.dp).fillMaxHeight().background(Color(0xFF0A0A0C))
-            .padding(vertical = 26.dp, horizontal = 12.dp),
+        Modifier.width(126.dp).fillMaxHeight().background(Color(0xFF0A0A0C))
+            .padding(vertical = 18.dp, horizontal = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("F", color = Red, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 44.sp)
-        Text("FRAME", color = Color.White, fontFamily = Vazir,
-            fontWeight = FontWeight.Bold, fontSize = 15.sp)
-        Spacer(Modifier.height(34.dp))
+        Text("F", color = Red, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 38.sp)
+        Text("FRAME TV", color = Color.White, fontFamily = Vazir,
+            fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
+        Text("BETA", color = Red, fontFamily = Vazir,
+            fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+        Spacer(Modifier.height(16.dp))
         val items = listOf(
             TvTab.HOME to (Icons.Filled.Home to "خانه"),
             TvTab.SEARCH to (Icons.Filled.Search to "جستجو"),
+            TvTab.CALENDAR to (Icons.Filled.CalendarMonth to "تقویم"),
+            TvTab.BOX_OFFICE to (Icons.Filled.BarChart to "باکس‌آفیس"),
             TvTab.FAVORITES to (Icons.Filled.Favorite to "علاقه‌مندی"),
             TvTab.ACCOUNT to (Icons.Filled.Person to "فریم من"),
         )
@@ -336,19 +400,19 @@ fun Sidebar(tab: TvTab, select: (TvTab) -> Unit) {
                     Modifier.fillMaxWidth()
                         .background(if (focused) Color(0xFF232328) else Color.Transparent,
                             RoundedCornerShape(12.dp))
-                        .padding(vertical = 13.dp),
+                        .padding(vertical = 9.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(pair.first, null,
                         tint = if (active || focused) Red else Silver,
-                        modifier = Modifier.size(30.dp))
+                        modifier = Modifier.size(27.dp))
                     Spacer(Modifier.height(5.dp))
                     Text(pair.second, fontFamily = Vazir, fontSize = 15.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                         color = if (active || focused) Color.White else Silver)
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(5.dp))
         }
     }
 }
@@ -538,7 +602,7 @@ fun HomeScreen(refreshTick: Int, open: (Movie) -> Unit) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("FRAME", color = Red, fontFamily = Vazir,
-                    fontWeight = FontWeight.Bold, fontSize = 44.sp)
+                    fontWeight = FontWeight.Bold, fontSize = 38.sp)
                 Spacer(Modifier.height(18.dp))
                 CircularProgressIndicator(color = Red)
             }
@@ -1029,16 +1093,25 @@ fun SearchResultCard(movie: Movie, s: Float, onClick: () -> Unit) {
 // ---------- علاقه‌مندی‌ها (محلی برای همه؛ با اتصال گوشی همگام می‌شود) ----------
 
 @Composable
-fun FavoritesScreen(open: (Movie) -> Unit) {
+fun FavoritesScreen(open: (Movie) -> Unit, openNotifications: () -> Unit = {}) {
     val ctx = LocalContext.current
     var favorites by remember { mutableStateOf(Library.favorites(ctx)) }
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { runCatching { TvAccount.pullAndMerge(ctx) } }
+        withContext(Dispatchers.IO) { runCatching { TvAccount.pullAndMerge(ctx) }
+                runCatching { FavNotify.schedule(ctx) } }
         favorites = Library.favorites(ctx)
     }
     Column(Modifier.fillMaxSize().padding(40.dp)) {
-        Text("علاقه‌مندی‌های من", color = Color.White, fontFamily = Vazir,
-            fontWeight = FontWeight.Bold, fontSize = 30.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("علاقه‌مندی‌های من", color = Color.White, fontFamily = Vazir,
+                fontWeight = FontWeight.Bold, fontSize = 30.sp,
+                modifier = Modifier.weight(1f))
+            val unread = FavNotify.unread(ctx)
+            TvButton(
+                if (unread > 0) "اعلان‌ها (${faDigits(unread)})" else "اعلان‌ها",
+                Icons.Filled.Notifications,
+            ) { openNotifications() }
+        }
         Spacer(Modifier.height(10.dp))
         if (!TvAccount.isLoggedIn(ctx))
             Text("این فهرست روی همین تلویزیون ذخیره می‌شود؛ برای همگام‌سازی با گوشی از «فریم من» وصل شو.",
@@ -1068,101 +1141,13 @@ fun AccountScreen() {
     var pairing by remember { mutableStateOf<TvAccount.Pairing?>(null) }
     var status by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
-    var updateRelease by remember { mutableStateOf<Api.Release?>(null) }
-    var updateChecking by remember { mutableStateOf(false) }
-    var updateProgress by remember { mutableStateOf<Int?>(null) }
     var updateMsg by remember { mutableStateOf<String?>(null) }
     var torrentOn by remember { mutableStateOf(Prefs.torrentEnabled(ctx)) }
-    val updateFocus = remember { FocusRequester() }
 
     fun checkUpdate(manual: Boolean) {
-        if (updateChecking || updateProgress != null) return
-        updateChecking = true
-        if (manual) updateMsg = "در حال بررسی به‌روزرسانی…"
-        scope.launch {
-            val rel = withContext(Dispatchers.IO) {
-                Api.latestRelease("mahd3v/FrameTV")
-            }
-            updateChecking = false
-            when {
-                rel == null ->
-                    if (manual) updateMsg = "بررسی نشد؛ اینترنت را چک کن"
-                Api.compareVersions(rel.version, BuildConfig.VERSION_NAME) > 0 -> {
-                    updateMsg = null
-                    updateRelease = rel
-                }
-                manual -> updateMsg = "آخرین نسخه را داری (${BuildConfig.VERSION_NAME})"
-            }
-        }
-    }
-
-    fun downloadAndInstall(rel: Api.Release) {
-        if (updateProgress != null) return
-        if (android.os.Build.VERSION.SDK_INT >= 26 &&
-            !ctx.packageManager.canRequestPackageInstalls()) {
-            updateMsg = "اول اجازه نصب را به فریم بده، بعد دوباره به‌روزرسانی را بزن"
-            runCatching {
-                ctx.startActivity(Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:" + ctx.packageName)))
-            }
-            return
-        }
-        updateProgress = 0
-        updateMsg = null
-        scope.launch {
-            val dest = File(ctx.cacheDir, "frame-tv-update-${rel.version}.apk")
-            withContext(Dispatchers.IO) {
-                ctx.cacheDir.listFiles()
-                    ?.filter { it.name.startsWith("frame-tv-update-") && it != dest }
-                    ?.forEach { it.delete() }
-            }
-            val err = withContext(Dispatchers.IO) {
-                Api.downloadWithResume(rel.url, dest, rel.size) { done, total ->
-                    if (total > 0) updateProgress = (done * 100 / total).toInt()
-                }
-            }
-            if (err != null) {
-                updateProgress = null
-                updateMsg = err
-                return@launch
-            }
-            // نسخه واقعی داخل APK باید همان نسخه ریلیز و جدیدتر از فعلی باشد
-            val info = runCatching {
-                @Suppress("DEPRECATION")
-                ctx.packageManager.getPackageArchiveInfo(dest.absolutePath, 0)
-            }.getOrNull()
-            val apkVersion = info?.versionName ?: ""
-            @Suppress("DEPRECATION")
-            val apkCode = info?.versionCode ?: 0
-            if (Api.compareVersions(apkVersion, rel.version) != 0 ||
-                apkCode <= BuildConfig.VERSION_CODE) {
-                dest.delete()
-                updateProgress = null
-                updateMsg = "فایل ساخته‌شده نسخه ${rel.version} نیست؛ نصب نشد. " +
-                    "سورس تازه را آپلود کن و بعد تگ بزن"
-                return@launch
-            }
-            updateProgress = 100
-            val uri = FileProvider.getUriForFile(ctx, "com.moviebox.app.tv.files", dest)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            runCatching { ctx.startActivity(intent) }
-                .onFailure { updateMsg = "نصب‌کننده باز نشد: ${it.message}" }
-            updateProgress = null
-            updateRelease = null
-        }
-    }
-
-    LaunchedEffect(Unit) { checkUpdate(manual = false) }
-    LaunchedEffect(updateRelease) {
-        if (updateRelease != null) {
-            delay(80)
-            runCatching { updateFocus.requestFocus() }
-        }
+        // بتای TV کنار نسخه اصلی نصب می‌شود و نباید APK نسخه اصلی را بگیرد.
+        if (manual) updateMsg =
+            "این نسخه بتای جداست؛ نسخه اصلی تلویزیون دست نمی‌خورد"
     }
 
     fun newPairing() {
@@ -1323,14 +1308,14 @@ fun AccountScreen() {
         Row(verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TvButton(
-                if (updateChecking) "در حال بررسی…" else "بررسی به‌روزرسانی",
+                "وضعیت نسخه بتا",
                 Icons.Filled.Refresh) { checkUpdate(manual = true) }
             updateMsg?.let {
                 Text(it, color = Silver, fontFamily = Vazir, fontSize = 17.sp)
             }
         }
         Spacer(Modifier.height(18.dp))
-        Text("نسخه فعلی فریم تلویزیون: " + BuildConfig.VERSION_NAME.map { c ->
+        Text("نسخه فعلی فریم تلویزیون بتا: " + BuildConfig.VERSION_NAME.map { c ->
                 when {
                     c.isDigit() -> '۰' + (c - '0')
                     c == '.' -> '٫'
@@ -1341,50 +1326,5 @@ fun AccountScreen() {
             fontWeight = FontWeight.Bold, fontSize = 19.sp)
     }
 
-    // پاپ‌آپ به‌روزرسانی مثل گوشی، با دکمه‌های فوکوس‌پذیر ریموت
-    updateRelease?.let { rel ->
-        BackHandler(enabled = updateProgress == null) { updateRelease = null }
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
-            contentAlignment = Alignment.Center) {
-            Column(
-                Modifier.width(620.dp).clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xFF141418))
-                    .border(1.dp, Color(0xFF2C2C33), RoundedCornerShape(24.dp))
-                    .padding(horizontal = 44.dp, vertical = 40.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(Modifier.size(96.dp).clip(CircleShape).background(Red),
-                    contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Download, null, tint = Color.White,
-                        modifier = Modifier.size(52.dp))
-                }
-                Spacer(Modifier.height(22.dp))
-                Text("نسخه جدید ${rel.version} آماده است", color = Color.White,
-                    fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 30.sp)
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "نسخه فعلی ${BuildConfig.VERSION_NAME}" +
-                        if (rel.size > 0) "  •  حجم ${Api.humanSize(rel.size)}" else "",
-                    color = Silver, fontFamily = Vazir, fontSize = 18.sp)
-                Spacer(Modifier.height(26.dp))
-                val progress = updateProgress
-                if (progress != null) {
-                    LinearProgressIndicator(
-                        progress = { progress / 100f },
-                        modifier = Modifier.fillMaxWidth().height(10.dp)
-                            .clip(RoundedCornerShape(5.dp)),
-                        color = Red, trackColor = Color(0xFF3A3A40))
-                    Spacer(Modifier.height(14.dp))
-                    Text("در حال گرفتن نسخه جدید… ${faDigits(progress)}٪", color = Color.White,
-                        fontFamily = Vazir, fontSize = 19.sp)
-                } else {
-                    TvButton("به‌روزرسانی", Icons.Filled.Download, primary = true,
-                        focusRequester = updateFocus) { downloadAndInstall(rel) }
-                    Spacer(Modifier.height(14.dp))
-                    TvButton("بعداً") { updateRelease = null }
-                }
-            }
-        }
-    }
     }
 }

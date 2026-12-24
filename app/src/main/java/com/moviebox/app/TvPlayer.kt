@@ -59,7 +59,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class TvPanel { NONE, QUALITY, SUBTITLE, AUDIO, SPEED }
+private enum class TvPanel { NONE, QUALITY, SUBTITLE, DELAY, AUDIO, SPEED }
 
 private fun tvFmt(ms: Long): String {
     if (ms <= 0) return "00:00"
@@ -170,6 +170,25 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     var scrubMs by remember { mutableStateOf<Long?>(null) }
     var speed by remember { mutableFloatStateOf(1f) }
     var aspectIdx by remember { mutableIntStateOf(0) } // 0 جا شدن، 1 پر کردن، 2 برش
+    var subtitleDelayMs by remember {
+        mutableLongStateOf((Prefs.get(ctx, "sub_delay_ms").toLongOrNull() ?: 0L)
+            .coerceIn(-5000L, 5000L))
+    }
+    var audioDelayMs by remember {
+        mutableLongStateOf((Prefs.get(ctx, "audio_delay_ms").toLongOrNull() ?: 0L)
+            .coerceIn(-5000L, 5000L))
+    }
+    // با هر تلاش تازه پلیر، پردازشگر تازه است؛ مقدار ذخیره‌شده حفظ می‌شود
+    val subtitleDelayHolder = remember(playerAttempt) {
+        SubtitleDelayHolder(subtitleDelayMs)
+    }
+    val audioDelayProcessor = remember(playerAttempt) {
+        AudioDelayProcessor(audioDelayMs)
+    }
+    LaunchedEffect(subtitleDelayMs, audioDelayMs, playerAttempt) {
+        subtitleDelayHolder.delayMs = subtitleDelayMs
+        audioDelayProcessor.targetDelayMs = audioDelayMs
+    }
     var cueText by remember { mutableStateOf("") }
     var tracksVersion by remember { mutableIntStateOf(0) }
     var subtitlesOffByUser by remember { mutableStateOf(false) }
@@ -223,6 +242,8 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(ctx)
+            .setRenderersFactory(FrameRenderersFactory(
+                ctx, audioDelayProcessor) { subtitleDelayHolder.delayMs })
             .setTrackSelector(selector)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
@@ -428,8 +449,11 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         scope.launch {
             val subFile = withContext(Dispatchers.IO) {
                 runCatching {
-                    val subs = Api.subtitles(req.movie.imdb, req.movie.title,
-                        Prefs.openSubtitlesKey(ctx))
+                    val subs = Api.smartSubtitles(
+                        req.movie, req.season, req.episode,
+                        currentSource.quality, currentSource.encodeLabel,
+                        currentSource.name,
+                        Prefs.openSubtitlesKey(ctx)).items
                     val fa = subs.firstOrNull { it.lang.startsWith("fa") }
                     fa?.let {
                         Api.downloadSubtitle(Prefs.openSubtitlesKey(ctx), it,
@@ -662,9 +686,13 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         }
         if (panel == TvPanel.SUBTITLE && !osLoaded && !osLoading) {
             osLoading = true
-            osSubs = withContext(Dispatchers.IO) {
-                Api.subtitles(req.movie.imdb, req.movie.title, Prefs.openSubtitlesKey(ctx))
+            val result = withContext(Dispatchers.IO) {
+                Api.smartSubtitles(req.movie, req.season, req.episode,
+                    currentSource.quality, currentSource.encodeLabel,
+                    currentSource.name, Prefs.openSubtitlesKey(ctx))
             }
+            osSubs = result.items
+            if (result.error.isNotBlank()) osMsg = result.error
             osLoading = false; osLoaded = true
         }
     }
@@ -685,6 +713,9 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
 
     BackHandler {
         when {
+            panel == TvPanel.DELAY -> {
+                panel = TvPanel.SUBTITLE
+            }
             panel != TvPanel.NONE -> {
                 panel = TvPanel.NONE
                 scope.launch { delay(60); runCatching { playFocus.requestFocus() } }
@@ -760,9 +791,10 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
 
         // زیرنویس: رندر دستی cueها با Compose، مثل گوشی؛ زیرنویس
         // بیرونیِ دانلودشده بر ترک داخلی مقدم است
+        val subtitleLookupMs = (positionMs - subtitleDelayMs).coerceAtLeast(0L)
         val shownCue = if (!subtitlesOffByUser && externalCues.isNotEmpty()) {
-            externalCues.lastOrNull { it.startMs <= positionMs }
-                ?.takeIf { positionMs <= it.endMs }?.text ?: ""
+            externalCues.lastOrNull { it.startMs <= subtitleLookupMs }
+                ?.takeIf { subtitleLookupMs <= it.endMs }?.text ?: ""
         } else cueText
         if (shownCue.isNotBlank() && !subtitlesOffByUser) {
             Box(
@@ -1078,6 +1110,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                     when (panel) {
                         TvPanel.QUALITY -> "کیفیت و منبع پخش"
                         TvPanel.SUBTITLE -> "زیرنویس"
+                        TvPanel.DELAY -> "تأخیر زیرنویس و صدا"
                         TvPanel.AUDIO -> "ترک صدا"
                         TvPanel.SPEED -> "سرعت پخش"
                         TvPanel.NONE -> ""
@@ -1085,7 +1118,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                     color = Color.White, fontFamily = Vazir,
                     fontWeight = FontWeight.Bold, fontSize = 26.sp)
                 Spacer(Modifier.height(6.dp))
-                Text("برگشت: بستن", color = Silver, fontFamily = Vazir, fontSize = 15.sp)
+                Text(if (panel == TvPanel.DELAY) "برگشت: زیرنویس" else "برگشت: بستن", color = Silver, fontFamily = Vazir, fontSize = 15.sp)
                 Spacer(Modifier.height(18.dp))
 
                 @Suppress("UNUSED_EXPRESSION") tracksVersion
@@ -1137,6 +1170,14 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                             }
                         }
                         TvPanel.SUBTITLE -> {
+                            item {
+                                TvPanelRow(
+                                    "تأخیر زیرنویس و صدا",
+                                    "زیرنویس ${tvDelayText(subtitleDelayMs)} • " +
+                                        "صدا ${tvDelayText(audioDelayMs)}",
+                                    selected = false,
+                                ) { panel = TvPanel.DELAY }
+                            }
                             val textGroups = player.currentTracks.groups
                                 .filter { it.type == C.TRACK_TYPE_TEXT }
                             item {
@@ -1199,7 +1240,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                             }
                             item {
                                 Spacer(Modifier.height(14.dp))
-                                Text("زیرنویس فارسی",
+                                Text("زیرنویس‌های پیشنهادی",
                                     color = Color.White, fontFamily = Vazir,
                                     fontWeight = FontWeight.Bold, fontSize = 20.sp)
                                 Spacer(Modifier.height(8.dp))
@@ -1213,7 +1254,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                             fontFamily = Vazir, fontSize = 17.sp)
                                     }
                                     osLoaded && osSubs.isEmpty() ->
-                                        Text("زیرنویس فارسی پیدا نشد.", color = Silver,
+                                        Text("زیرنویس مناسبی پیدا نشد.", color = Silver,
                                             fontFamily = Vazir, fontSize = 17.sp)
                                 }
                                 osMsg?.let {
@@ -1224,8 +1265,12 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                             items(osSubs) { sub ->
                                 TvPanelRow(
                                     title = (if (sub.lang == "fa") "فارسی" else "انگلیسی") +
-                                        " • محبوبیت ${sub.downloads}",
-                                    subtitle = sub.name,
+                                        (if (sub.matchScore > 0)
+                                            " • تطابق ${faDigits(sub.matchScore)}٪" else "") +
+                                        " • محبوبیت ${faDigits(sub.downloads)}",
+                                    subtitle = listOf(sub.matchReason, sub.name)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString("\n"),
                                     selected = externalSub?.name == "sub-${sub.id}.srt",
                                 ) {
                                     osMsg = "در حال گرفتن و وصل کردن زیرنویس…"
@@ -1249,6 +1294,49 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                         }
                                     }
                                 }
+                            }
+                        }
+                        TvPanel.DELAY -> {
+                            item {
+                                TvDelayControl(
+                                    title = "تأخیر زیرنویس",
+                                    valueMs = subtitleDelayMs,
+                                    focusRequester = panelFocus,
+                                ) { next ->
+                                    subtitleDelayMs = next
+                                    Prefs.set(ctx, "sub_delay_ms", next.toString())
+                                }
+                            }
+                            item {
+                                TvDelayControl(
+                                    title = "تأخیر صدا",
+                                    valueMs = audioDelayMs,
+                                ) { next ->
+                                    audioDelayMs = next
+                                    Prefs.set(ctx, "audio_delay_ms", next.toString())
+                                }
+                            }
+                            item {
+                                TvPanelRow(
+                                    "بازگشت به حالت پیش‌فرض",
+                                    "هر دو تأخیر صفر می‌شوند",
+                                    selected = subtitleDelayMs == 0L &&
+                                        audioDelayMs == 0L,
+                                ) {
+                                    subtitleDelayMs = 0L
+                                    audioDelayMs = 0L
+                                    Prefs.set(ctx, "sub_delay_ms", "0")
+                                    Prefs.set(ctx, "audio_delay_ms", "0")
+                                }
+                            }
+                            item {
+                                Text(
+                                    "مثبت یعنی دیرتر، منفی یعنی زودتر. " +
+                                        "تغییر همان لحظه اعمال می‌شود و پخش قطع نمی‌شود.",
+                                    color = Silver, fontFamily = Vazir,
+                                    fontSize = 17.sp, lineHeight = 27.sp,
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                )
                             }
                         }
                         TvPanel.AUDIO -> {
@@ -1297,6 +1385,89 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+
+private fun tvDelayText(ms: Long): String {
+    if (ms == 0L) return "۰ ثانیه"
+    val sign = if (ms > 0) "+" else "−"
+    val seconds = kotlin.math.abs(ms) / 1000.0
+    val raw = String.format(java.util.Locale.US, "%.1f", seconds)
+        .removeSuffix(".0")
+    val fa = raw.map { c ->
+        when {
+            c.isDigit() -> '۰' + (c - '0')
+            c == '.' -> '٫'
+            else -> c
+        }
+    }.joinToString("")
+    return "$sign$fa ثانیه"
+}
+
+@Composable
+private fun TvDelayControl(
+    title: String,
+    valueMs: Long,
+    focusRequester: FocusRequester? = null,
+    onChange: (Long) -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF1B1B20))
+            .border(1.dp, Color(0xFF2C2C33), RoundedCornerShape(16.dp))
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = Color.White, fontFamily = Vazir,
+                fontWeight = FontWeight.Bold, fontSize = 22.sp)
+            Spacer(Modifier.weight(1f))
+            Text(tvDelayText(valueMs), color = Red, fontFamily = Vazir,
+                fontWeight = FontWeight.Bold, fontSize = 24.sp)
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            listOf(-1000L to "−۱", -100L to "−۰٫۱", 100L to "+۰٫۱", 1000L to "+۱")
+                .forEachIndexed { index, (delta, label) ->
+                    Box(Modifier.weight(1f)) {
+                        TvDelayButton(
+                            label,
+                            focusRequester = if (index == 2) focusRequester else null,
+                        ) {
+                            onChange((valueMs + delta).coerceIn(-5000L, 5000L))
+                        }
+                    }
+                }
+        }
+    }
+}
+
+@Composable
+private fun TvDelayButton(
+    label: String,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.fillMaxWidth().height(58.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (focused) Red else Color(0xFF2A2A30),
+                RoundedCornerShape(12.dp))
+            .border(if (focused) 3.dp else 1.dp,
+                if (focused) Color.White else Color(0xFF3A3A42),
+                RoundedCornerShape(12.dp))
+            .onFocusChanged { focused = it.isFocused }
+            .then(if (focusRequester != null)
+                Modifier.focusRequester(focusRequester) else Modifier)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = Color.White, fontFamily = Vazir,
+            fontWeight = FontWeight.Bold, fontSize = 21.sp, maxLines = 1)
     }
 }
 
