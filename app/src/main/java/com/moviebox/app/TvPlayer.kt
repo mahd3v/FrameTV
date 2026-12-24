@@ -568,6 +568,8 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     // (علت ماندن تایمرهای دو طرف روی 00:00 در نسخه ۲٫۶).
     LaunchedEffect(player) {
         var bufferingSince = 0L
+        var stallBufferedMark = 0L
+        var wasReady = false
         var saveCounter = 0
         while (true) {
             delay(500)
@@ -584,21 +586,36 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 tProgress = st.progress; tRate = st.rate; tSeeds = st.seeds
             }
             if (buffering && player.playWhenReady && !loadingSource) {
-                if (bufferingSince == 0L) bufferingSince = System.currentTimeMillis()
-                val stalledFor = System.currentTimeMillis() - bufferingSince
-                if (stalledFor > 15_000) {
+                val now = System.currentTimeMillis()
+                if (bufferingSince == 0L) {
+                    bufferingSince = now; stallBufferedMark = bufferedMs
+                } else if (bufferedMs - stallBufferedMark >= 10_000) {
+                    // بافر در حال جلو رفتن است؛ گیرکردن حساب نمی‌شود.
+                    // در ۲٫۷ این نگهبان نبود: حلقه پایش که برای درست‌شدن
+                    // تایمرها به پلیر جاری وصل شده بود، وسط بافر اولیه
+                    // بعد از ۱۵ ثانیه منبع را عوض می‌کرد و هر منبع تازه
+                    // هم همین سرنوشت را داشت؛ ویدیو اصلاً راه نمی‌افتاد.
+                    bufferingSince = now; stallBufferedMark = bufferedMs
+                }
+                if (player.playbackState == Player.STATE_READY) wasReady = true
+                val stalledFor = now - bufferingSince
+                // قبل از اولین فریم، بافر اولیه روی تلویزیون کندتر پر
+                // می‌شود؛ مهلت بیشتر می‌دهیم تا منبع‌ها پشت سر هم عوض
+                // نشوند. بعد از شروع پخش، همان ۱۵ ثانیه گوشی است.
+                val stallLimit = if (wasReady) 15_000L else 45_000L
+                if (stalledFor > stallLimit) {
                     val fb = fallbackSource()
                     if (fb != null) {
                         note = "پخش گیر کرد؛ رفتم سراغ کیفیت/منبع پایین‌تر"
-                        bufferingSince = 0L
                         loadSource(fb, positionMs)
-                    } else if (stalledFor > 45_000) {
+                        break
+                    } else if (stalledFor > stallLimit + 30_000) {
                         note = "اتصال ضعیف است؛ در حال وصل شدن دوباره…"
-                        bufferingSince = 0L
                         errorRetries = 0
                         val uri = currentUri
                         if (uri != null) setMedia(uri, positionMs)
                         else loadSource(currentSource, positionMs)
+                        break
                     }
                 }
             } else bufferingSince = 0L
