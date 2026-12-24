@@ -46,8 +46,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -142,15 +143,22 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     val playFocus = remember { FocusRequester() }
     val panelFocus = remember { FocusRequester() }
 
-    // کارخانه HTTP جدا نگه داشته می‌شود تا هدرهای هر لینک (مثل Referer)
-    // قبل از هر پخش رویش اعمال شود؛ گوشی همین کار را می‌کند و نبودنش در
-    // تلویزیون باعث رد شدن بعضی لینک‌ها (403) و «قطع شد» می‌شد.
+    // پخش مستقیم تلویزیون با OkHttp انجام می‌شود، همان پشتهٔ شبکه‌ای که
+    // کاتالوگ و فهرست لینک‌ها با آن روی تلویزیون جواب می‌دهند. قبلاً
+    // HttpURLConnection پیش‌فرض ExoPlayer بود؛ روی اندروید قدیمی‌تر
+    // تلویزیون، TLS/ریدایرکت/ DNS بعضی CDNها با آن می‌مرد و همهٔ عنوان‌ها
+    // «قطع شد» می‌دادند، درحالی‌که همان لینک‌ها روی گوشی باز می‌شدند.
+    // User-Agent دقیقاً همان گوشی است تا CDN رفتار متفاوتی با تلویزیون نکند
+    // و هدرهای هر منبع (Referer و…) قبل از هر پخش اعمال می‌شود.
     val httpFactory = remember {
-        DefaultHttpDataSource.Factory()
-            .setUserAgent("FrameTV/2.4 Android")
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
-            .setAllowCrossProtocolRedirects(true)
+        val client = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+        OkHttpDataSource.Factory(client)
+            .setUserAgent("Frame/5.2 Android")
     }
     val player = remember {
         val defSub = Prefs.defaultSubtitle(ctx)
@@ -170,6 +178,11 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         ExoPlayer.Builder(ctx)
             .setTrackSelector(selector)
             .setLoadControl(loadControl)
+            // اگر دیکدر اول تلویزیون برای کدکی (HEVC/AC3 و…) راه نیفتاد،
+            // دیکدر جایگزین امتحان شود؛ پیش‌فرضش خاموش است و روی گوشی
+            // لازم نبود، ولی سخت‌افزار تلویزیون محدودتر است.
+            .setRenderersFactory(
+                DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .build()
     }
@@ -195,18 +208,34 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         onExit()
     }
 
+    // سازگاری منبع با سخت‌افزار تلویزیون: بیشتر لینک‌ها MKV با x265/HEVC
+    // و 2160p هستند که گوشی پخش می‌کند ولی تلویزیون ممکن است اصلاً دیکدرش
+    // را نداشته باشد. در سقوط، اول سازگارترین منبع امتحان می‌شود
+    // (MP4 و x264 و حداکثر 1080p)، نه صرفاً کیفیت پایین‌ترِ همان x265.
+    fun tvCompatScore(s: Source): Int {
+        val text = (s.name + " " + s.url + " " + s.quality).lowercase()
+        var score = 0
+        if (text.contains(".mp4")) score += 40
+        if (text.contains("x264") || text.contains("h264") ||
+            text.contains("h.264") || text.contains("avc")) score += 40
+        if (text.contains("x265") || text.contains("hevc") ||
+            text.contains("h265") || text.contains("h.265")) score -= 40
+        if (text.contains("10bit") || text.contains("10-bit")) score -= 20
+        if (text.contains(".mkv")) score -= 5
+        score += when (tvQualityRank(s.quality)) {
+            4 -> 30; 3 -> 25; 2 -> 15; 1 -> 5; 5 -> -30; else -> 0
+        }
+        if (currentSource.quality.contains("دوبله") &&
+            s.quality.contains("دوبله")) score += 10
+        return score
+    }
+
     fun fallbackSource(): Source? {
-        val curRank = tvQualityRank(currentSource.quality)
         val untried = allSources.filter {
             tvSourceKey(it) != tvSourceKey(currentSource) && tvSourceKey(it) !in triedSources
         }
-        val lower = untried.filter { it.isDirect && tvQualityRank(it.quality) < curRank }
-        val bestRank = lower.maxOfOrNull { tvQualityRank(it.quality) }
-        return lower.filter { tvQualityRank(it.quality) == bestRank }
-            // دوبله بودیم، در سقوط هم دوبله مقدم است
-            .sortedByDescending { if (it.quality.contains("دوبله")) 1 else 0 }
-            .firstOrNull()
-            ?: untried.firstOrNull { it.isDirect }
+        return untried.filter { it.isDirect }
+            .maxByOrNull { tvCompatScore(it) }
             ?: untried.firstOrNull()
     }
 
@@ -223,6 +252,11 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                     .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                     .setRoleFlags(C.ROLE_FLAG_SUBTITLE).build()))
         }
+        // ریست کامل قبل از منبع تازه: پلیر تلویزیون برخلاف گوشی دوباره
+        // ساخته نمی‌شود و بعد از خطا، وضعیت خراب قبلی نباید منبع بعدی
+        // را هم بکشد.
+        player.stop()
+        player.clearMediaItems()
         player.setMediaItem(builder.build(), pos.coerceAtLeast(0))
         player.setPlaybackSpeed(speed)
         player.prepare()
@@ -459,7 +493,8 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 errorRetries = 0
                 loadSource(fb, pos)
             } else {
-                failed = "این کیفیت روی تلویزیون پخش نمی‌شود؛ کیفیت دیگری را از «کیفیت» انتخاب کن."
+                failed = "این کیفیت روی تلویزیون پخش نمی‌شود؛ کیفیت دیگری را از «کیفیت» انتخاب کن." +
+                    "\nکد خطا: $playbackErrorCode"
                 buffering = false; showControls = true
             }
         } else if (errorRetries < 3) {
@@ -477,7 +512,8 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 errorRetries = 0
                 loadSource(fb, pos)
             } else {
-                failed = "پخش این منبع ناموفق بود؛ منبع دیگری را از «کیفیت» امتحان کن."
+                failed = "پخش این منبع ناموفق بود؛ منبع دیگری را از «کیفیت» امتحان کن." +
+                    "\nکد خطا: $playbackErrorCode"
                 buffering = false; showControls = true
             }
         }
