@@ -79,6 +79,45 @@ private fun tvQualityRank(q: String): Int = when {
 
 private fun tvSourceKey(s: Source?) = s?.url?.ifBlank { s.magnet } ?: ""
 
+private data class TvSrtCue(val startMs: Long, val endMs: Long, val text: String)
+
+/**
+ * زیرنویس بیرونی (SRT) دستی خوانده و با موقعیت فیلم نمایش داده می‌شود،
+ * بدون وصل‌کردن به ExoPlayer. قبلاً برای وصل‌کردن زیرنویس، پلیر وسط
+ * بافر اولیه از نو ساخته می‌شد (در ۲٫۶ به‌خاطر چسبیدن حلقه به پلیر
+ * آزادشده این ری‌استارت عملاً اتفاق نمی‌افتاد و ویدیو پخش می‌شد؛ از
+ * ۲٫۷ که حلقه درست شد، ری‌استارت زیرنویس هم زنده شد و پخش را کشت).
+ * رندر دستی همان کاری است که برای cueهای داخلی هم انجام می‌شود.
+ */
+private fun tvParseSrt(file: File): List<TvSrtCue> {
+    val raw = runCatching {
+        val bytes = file.readBytes()
+        // بعضی SRTهای فارسی با کدگذاری ویندوزی‌اند؛ اول UTF-8، بعد cp1256
+        val utf8 = String(bytes, Charsets.UTF_8)
+        if (utf8.contains('\uFFFD')) String(bytes, charset("windows-1256")) else utf8
+    }.getOrDefault("")
+    fun ts(t: String): Long {
+        val m = Regex("""(\d+):(\d{2}):(\d{2})[,.](\d{1,3})""").find(t.trim()) ?: return -1
+        val (h, min, sec, ms) = m.destructured
+        return h.toLong() * 3600_000 + min.toLong() * 60_000 +
+            sec.toLong() * 1000 + ms.padEnd(3, '0').toLong()
+    }
+    val cues = mutableListOf<TvSrtCue>()
+    for (block in raw.replace("\r\n", "\n").split(Regex("""\n\s*\n"""))) {
+        val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val timeIdx = lines.indexOfFirst { it.contains("-->") }
+        if (timeIdx < 0) continue
+        val parts = lines[timeIdx].split("-->")
+        if (parts.size != 2) continue
+        val start = ts(parts[0]); val end = ts(parts[1])
+        if (start < 0 || end <= start) continue
+        val text = lines.drop(timeIdx + 1).joinToString("\n")
+            .replace(Regex("<[^>]+>"), "").replace(Regex("""\{[^}]+\}"""), "").trim()
+        if (text.isNotBlank()) cues += TvSrtCue(start, end, text)
+    }
+    return cues.sortedBy { it.startMs }
+}
+
 /**
  * پلیر تلویزیون فریم ۲٫۰ — هم‌سطح پلیر گوشی، سازگار با ریموت:
  * نوار کنترل فوکوس‌پذیر (پخش/توقف، ±۱۰ ثانیه، نوار پخش با اسکراب D-pad،
@@ -135,6 +174,12 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     var tracksVersion by remember { mutableIntStateOf(0) }
     var subtitlesOffByUser by remember { mutableStateOf(false) }
     var externalSub by remember { mutableStateOf<File?>(null) }
+    var externalCues by remember { mutableStateOf<List<TvSrtCue>>(emptyList()) }
+    LaunchedEffect(externalSub) {
+        val f = externalSub
+        externalCues = if (f != null && f.exists())
+            withContext(Dispatchers.IO) { tvParseSrt(f) } else emptyList()
+    }
     var osSubs by remember { mutableStateOf<List<Subtitle>>(emptyList()) }
     var osLoading by remember { mutableStateOf(false) }
     var osLoaded by remember { mutableStateOf(false) }
@@ -192,17 +237,10 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     // ساخت پلیر تنظیم می‌شود، نه با ریست‌کردن پلیر قبلی)
     LaunchedEffect(player) {
         val uri = pendingUri ?: return@LaunchedEffect
-        val builder = MediaItem.Builder().setUri(uri)
-        val sub = externalSub
-        if (sub != null && sub.exists()) {
-            builder.setSubtitleConfigurations(listOf(
-                MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(sub))
-                    .setMimeType(MimeTypes.APPLICATION_SUBRIP)
-                    .setLanguage("fa")
-                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                    .setRoleFlags(C.ROLE_FLAG_SUBTITLE).build()))
-        }
-        player.setMediaItem(builder.build(), pendingPos.coerceAtLeast(0))
+        // زیرنویس بیرونی به پلیر وصل نمی‌شود؛ دستی رندر می‌شود تا
+        // ری‌استارت پلیر و رندرر متنی، پخش تلویزیون را خراب نکنند
+        player.setMediaItem(
+            MediaItem.Builder().setUri(uri).build(), pendingPos.coerceAtLeast(0))
         player.setPlaybackSpeed(speed)
         player.prepare()
         player.playWhenReady = true
@@ -400,21 +438,8 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 }.getOrNull()
             }
             if (subFile != null && externalSub == null && !exited) {
+                // فقط فایل را نگه دار؛ رندر دستی است و پخش دست نمی‌خورد
                 externalSub = subFile
-                val uri = currentUri
-                if (uri != null && !loadingSource) {
-                    // وسط بافر اولیه پخش را از اول شروع نکن؛ صبر کن پخش
-                    // راه بیفتد، بعد زیرنویس را از همان موقعیت وصل کن
-                    var waited = 0
-                    while (!exited && currentPlayer.playbackState != Player.STATE_READY &&
-                        waited < 60) {
-                        delay(500); waited++
-                    }
-                    if (!exited && currentPlayer.playbackState == Player.STATE_READY &&
-                        currentUri == uri) {
-                        setMedia(uri, currentPlayer.currentPosition)
-                    }
-                }
             }
         }
         loadSource(req.source, req.startPositionMs)
@@ -522,15 +547,6 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 note = "این کیفیت روی تلویزیون پخش نشد؛ رفتم سراغ کیفیت دیگر"
                 errorRetries = 0
                 loadSource(fb, pos)
-            } else if (externalSub != null && !runtimeRetriedWithoutSub &&
-                currentUri != null) {
-                // شاید فایل زیرنویس بیرونی رندر را خراب کرده؛ یک بار
-                // بدون آن و با پلیر تازه امتحان کن
-                runtimeRetriedWithoutSub = true
-                externalSub = null
-                note = "پخش راه نیفتاد؛ بدون زیرنویس دوباره امتحان می‌کنم"
-                errorRetries = 0
-                setMedia(currentUri!!, pos)
             } else {
                 failed = "این کیفیت روی تلویزیون پخش نمی‌شود؛ کیفیت دیگری را از «کیفیت» انتخاب کن." +
                     "\nکد خطا: $playbackErrorCode" +
@@ -585,31 +601,33 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 val st = TorrentStream.stats()
                 tProgress = st.progress; tRate = st.rate; tSeeds = st.seeds
             }
-            if (buffering && player.playWhenReady && !loadingSource) {
+            // گیرکردن فقط بعد از شروع واقعی پخش سنجیده می‌شود. قبل از
+            // اولین فریم هیچ‌وقت منبع عوض نمی‌شود: بافر اولیه روی
+            // تلویزیون و شبکه محمد کند پر می‌شود و در ۲٫۷/۲٫۸ همین
+            // تشخیص زودهنگام منبع‌ها را پشت سر هم عوض می‌کرد و ویدیو
+            // اصلاً راه نمی‌افتاد (در ۲٫۶ حلقه به پلیر آزادشده چسبیده
+            // بود، تشخیص گیرکردن مرده بود و ویدیو پخش می‌شد). منبع
+            // واقعاً مرده با تایم‌اوت شبکه خطا می‌دهد و از مسیر خطا
+            // سراغ منبع دیگر می‌رویم، نه از اینجا.
+            val stateNow = runCatching { player.playbackState }
+                .getOrDefault(Player.STATE_IDLE)
+            if (stateNow == Player.STATE_READY) wasReady = true
+            if (wasReady && stateNow == Player.STATE_BUFFERING &&
+                player.playWhenReady && !loadingSource) {
                 val now = System.currentTimeMillis()
                 if (bufferingSince == 0L) {
                     bufferingSince = now; stallBufferedMark = bufferedMs
-                } else if (bufferedMs - stallBufferedMark >= 10_000) {
-                    // بافر در حال جلو رفتن است؛ گیرکردن حساب نمی‌شود.
-                    // در ۲٫۷ این نگهبان نبود: حلقه پایش که برای درست‌شدن
-                    // تایمرها به پلیر جاری وصل شده بود، وسط بافر اولیه
-                    // بعد از ۱۵ ثانیه منبع را عوض می‌کرد و هر منبع تازه
-                    // هم همین سرنوشت را داشت؛ ویدیو اصلاً راه نمی‌افتاد.
+                } else if (bufferedMs - stallBufferedMark >= 5_000) {
+                    // بافر در حال جلو رفتن است؛ گیرکردن حساب نمی‌شود
                     bufferingSince = now; stallBufferedMark = bufferedMs
                 }
-                if (player.playbackState == Player.STATE_READY) wasReady = true
-                val stalledFor = now - bufferingSince
-                // قبل از اولین فریم، بافر اولیه روی تلویزیون کندتر پر
-                // می‌شود؛ مهلت بیشتر می‌دهیم تا منبع‌ها پشت سر هم عوض
-                // نشوند. بعد از شروع پخش، همان ۱۵ ثانیه گوشی است.
-                val stallLimit = if (wasReady) 15_000L else 45_000L
-                if (stalledFor > stallLimit) {
+                if (now - bufferingSince > 20_000) {
                     val fb = fallbackSource()
                     if (fb != null) {
                         note = "پخش گیر کرد؛ رفتم سراغ کیفیت/منبع پایین‌تر"
                         loadSource(fb, positionMs)
                         break
-                    } else if (stalledFor > stallLimit + 30_000) {
+                    } else if (now - bufferingSince > 50_000) {
                         note = "اتصال ضعیف است؛ در حال وصل شدن دوباره…"
                         errorRetries = 0
                         val uri = currentUri
@@ -740,15 +758,20 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             modifier = Modifier.fillMaxSize(),
         )
 
-        // زیرنویس: رندر دستی cueها با Compose، مثل گوشی
-        if (cueText.isNotBlank() && !subtitlesOffByUser) {
+        // زیرنویس: رندر دستی cueها با Compose، مثل گوشی؛ زیرنویس
+        // بیرونیِ دانلودشده بر ترک داخلی مقدم است
+        val shownCue = if (!subtitlesOffByUser && externalCues.isNotEmpty()) {
+            externalCues.lastOrNull { it.startMs <= positionMs }
+                ?.takeIf { positionMs <= it.endMs }?.text ?: ""
+        } else cueText
+        if (shownCue.isNotBlank() && !subtitlesOffByUser) {
             Box(
                 Modifier.fillMaxSize()
                     .padding(bottom = if (showControls) 210.dp else 56.dp),
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 Text(
-                    cueText, color = Color.White, fontFamily = Vazir,
+                    shownCue, color = Color.White, fontFamily = Vazir,
                     fontWeight = FontWeight.Bold, fontSize = 30.sp, lineHeight = 42.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 120.dp)
@@ -1118,9 +1141,11 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                 .filter { it.type == C.TRACK_TYPE_TEXT }
                             item {
                                 TvPanelRow("خاموش", "",
-                                    selected = textGroups.none { it.isSelected },
+                                    selected = externalSub == null &&
+                                        textGroups.none { it.isSelected },
                                     focusRequester = panelFocus) {
                                     subtitlesOffByUser = true
+                                    externalSub = null
                                     cueText = ""
                                     player.trackSelectionParameters =
                                         player.trackSelectionParameters.buildUpon()
@@ -1151,8 +1176,10 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                         .joinToString(" • ").ifBlank { "زیرنویس ${i + 1}" }
                                     item(key = "sub-${group.mediaTrackGroup.hashCode()}-$i") {
                                         TvPanelRow(label, "زیرنویس داخلی منبع",
-                                            selected = group.isTrackSelected(i)) {
+                                            selected = externalSub == null &&
+                                                group.isTrackSelected(i)) {
                                             subtitlesOffByUser = false
+                                            externalSub = null
                                             player.trackSelectionParameters =
                                                 player.trackSelectionParameters.buildUpon()
                                                     .setTrackTypeDisabled(
@@ -1212,12 +1239,9 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                             osMsg = "گرفتن زیرنویس ناموفق بود؛ " +
                                                 "شاید سهمیه روزانه تمام شده باشد."
                                         } else {
+                                            // رندر دستی؛ پخش ری‌استارت نمی‌شود
                                             externalSub = f
                                             subtitlesOffByUser = false
-                                            val uri = currentUri
-                                            if (uri != null) {
-                                                setMedia(uri, player.currentPosition)
-                                            }
                                             osMsg = "زیرنویس وصل شد."
                                             panel = TvPanel.NONE
                                             delay(60)
