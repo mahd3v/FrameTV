@@ -468,42 +468,187 @@ fun sourceSummary(sources: List<Source>, loading: Boolean): String {
     return parts.joinToString(" • ")
 }
 
+/** QR بزرگ لینک برای اسکن با گوشی؛ متن لینک هم زیر QR خوانا می‌ماند. */
+@Composable
+fun QrCodeBox(link: String, size: androidx.compose.ui.unit.Dp = 340.dp) {
+    val qr = remember(link) { TvAccount.qrBitmapText(link) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(size).clip(RoundedCornerShape(18.dp))
+                .background(Color.White).padding(18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (qr != null) Image(qr.asImageBitmap(), "QR", Modifier.fillMaxSize())
+            else CircularProgressIndicator(color = Red)
+        }
+        Spacer(Modifier.height(12.dp))
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text(link, color = Color(0xFF8FE388), fontSize = 16.sp,
+                maxLines = 2, textAlign = TextAlign.Center,
+                modifier = Modifier.width(size))
+        }
+    }
+}
+
 /** دیالوگ QR لینک اشتراک عنوان برای اسکن با گوشی. */
 @Composable
 fun QrLinkDialog(title: String, link: String, hint: String, onClose: () -> Unit) {
     val closeFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { delay(80); runCatching { closeFocus.requestFocus() } }
     BackHandler { onClose() }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.78f)),
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.82f)),
         contentAlignment = Alignment.Center) {
-        Column(
-            Modifier.width(560.dp).clip(RoundedCornerShape(24.dp))
+        Row(
+            Modifier.width(820.dp).clip(RoundedCornerShape(24.dp))
                 .background(Color(0xFF141418))
                 .border(1.dp, Color(0xFF2C2C33), RoundedCornerShape(24.dp))
-                .padding(horizontal = 44.dp, vertical = 36.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(32.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(title, color = Color.White, fontFamily = Vazir,
-                fontWeight = FontWeight.Bold, fontSize = 26.sp)
-            Spacer(Modifier.height(20.dp))
-            val qr = remember(link) { TvAccount.qrBitmapText(link) }
-            Box(
-                Modifier.size(300.dp).clip(RoundedCornerShape(18.dp))
-                    .background(Color.White).padding(16.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (qr != null) Image(qr.asImageBitmap(), "QR", Modifier.fillMaxSize())
-                else CircularProgressIndicator(color = Red)
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Color.White, fontFamily = Vazir,
+                    fontWeight = FontWeight.Bold, fontSize = 27.sp, lineHeight = 38.sp)
+                Spacer(Modifier.height(16.dp))
+                Text(hint, color = Silver, fontFamily = Vazir,
+                    fontSize = 19.sp, lineHeight = 30.sp)
+                Spacer(Modifier.height(28.dp))
+                TvButton("بستن", Icons.Filled.Close, primary = true,
+                    focusRequester = closeFocus) { onClose() }
             }
-            Spacer(Modifier.height(18.dp))
-            Text(hint, color = Silver, fontFamily = Vazir, fontSize = 17.sp)
-            Spacer(Modifier.height(8.dp))
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Text(link, color = Color(0xFF8FE388), fontSize = 15.sp, maxLines = 2)
+            Spacer(Modifier.width(32.dp))
+            QrCodeBox(link)
+        }
+    }
+}
+
+/**
+ * اشتراک لیست روی تلویزیون با QR: اول تأیید انتشار، بعد QR بزرگ لینک
+ * frameapp.cv برای اسکن با گوشی. به‌روزرسانی و لغو اشتراک هم همین‌جاست.
+ */
+@Composable
+fun ShareListQrDialog(kind: String, listTitle: String, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var shareState by remember(kind) { mutableStateOf(SharedLists.state(ctx, kind)) }
+    var itemCount by remember(kind) { mutableStateOf(SharedLists.itemCount(ctx, kind)) }
+    var busy by remember { mutableStateOf(false) }
+    var confirmRevoke by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val mainFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { delay(80); runCatching { mainFocus.requestFocus() } }
+    BackHandler { if (!busy) onClose() }
+
+    fun publish() {
+        if (busy) return
+        busy = true; error = null
+        scope.launch {
+            try {
+                val owner = if (TvAccount.isLoggedIn(ctx)) TvAccount.name(ctx) else ""
+                shareState = withContext(Dispatchers.IO) {
+                    SharedLists.publish(ctx, kind, owner)
+                }
+                itemCount = SharedLists.itemCount(ctx, kind)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "اشتراک‌گذاری انجام نشد"
+            } finally {
+                busy = false
             }
-            Spacer(Modifier.height(24.dp))
-            TvButton("بستن", Icons.Filled.Close, primary = true,
-                focusRequester = closeFocus) { onClose() }
+        }
+    }
+    fun revoke() {
+        if (busy) return
+        busy = true; error = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { SharedLists.revoke(ctx, kind) }
+                shareState = null
+                confirmRevoke = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "لغو اشتراک انجام نشد"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.82f)),
+        contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.width(860.dp).clip(RoundedCornerShape(24.dp))
+                .background(Color(0xFF141418))
+                .border(1.dp, Color(0xFF2C2C33), RoundedCornerShape(24.dp))
+                .padding(32.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("اشتراک‌گذاری $listTitle", color = Color.White, fontFamily = Vazir,
+                    fontWeight = FontWeight.Bold, fontSize = 27.sp, lineHeight = 38.sp)
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    when {
+                        itemCount == 0 ->
+                            "این لیست هنوز خالی است؛ اول چند عنوان به آن اضافه کن."
+                        confirmRevoke ->
+                            "لیست از سایت حذف می‌شود و لینک قبلی دیگر باز نمی‌شود."
+                        shareState == null ->
+                            "هر کسی لینک را داشته باشد می‌تواند این لیست را در سایت فریم ببیند. " +
+                                "هر وقت خواستی می‌توانی اشتراک را لغو کنی تا لینک از کار بیفتد."
+                        else ->
+                            "با دوربین گوشی QR را اسکن کن تا لینک $listTitle باز شود و " +
+                                "بتوانی آن را برای دیگران بفرستی."
+                    },
+                    color = Silver, fontFamily = Vazir, fontSize = 19.sp, lineHeight = 30.sp)
+                if (error != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(error!!, color = Color(0xFFFF6B74), fontFamily = Vazir,
+                        fontSize = 18.sp, lineHeight = 28.sp)
+                }
+                Spacer(Modifier.height(26.dp))
+                when {
+                    busy -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(color = Red, modifier = Modifier.size(30.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Text("در حال انجام…", color = Color.White, fontFamily = Vazir,
+                            fontSize = 19.sp)
+                    }
+                    confirmRevoke -> Row {
+                        TvButton("لغو کن", Icons.Filled.LinkOff, primary = true,
+                            focusRequester = mainFocus) { revoke() }
+                        Spacer(Modifier.width(14.dp))
+                        TvButton("بی‌خیال", Icons.Filled.Close) { confirmRevoke = false }
+                    }
+                    shareState == null -> Row {
+                        if (itemCount > 0) {
+                            TvButton("منتشر کن و QR را نشان بده", Icons.Filled.QrCode2,
+                                primary = true, focusRequester = mainFocus) { publish() }
+                            Spacer(Modifier.width(14.dp))
+                        }
+                        TvButton("بستن", Icons.Filled.Close,
+                            focusRequester = if (itemCount == 0) mainFocus else null) { onClose() }
+                    }
+                    else -> Column {
+                        Row {
+                            TvButton("به‌روزرسانی لیست", Icons.Filled.Refresh,
+                                primary = true, focusRequester = mainFocus) { publish() }
+                            Spacer(Modifier.width(14.dp))
+                            TvButton("لغو اشتراک", Icons.Filled.LinkOff) {
+                                confirmRevoke = true
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        TvButton("بستن", Icons.Filled.Close) { onClose() }
+                    }
+                }
+            }
+            val state = shareState
+            if (state != null && !confirmRevoke) {
+                Spacer(Modifier.width(32.dp))
+                QrCodeBox(state.url)
+            }
         }
     }
 }
@@ -1095,12 +1240,17 @@ fun SearchResultCard(movie: Movie, s: Float, onClick: () -> Unit) {
 fun FavoritesScreen(open: (Movie) -> Unit, openNotifications: () -> Unit = {}) {
     val ctx = LocalContext.current
     var favorites by remember { mutableStateOf(Library.favorites(ctx)) }
+    var watchCount by remember {
+        mutableStateOf(SharedLists.itemCount(ctx, SharedLists.KIND_WATCH))
+    }
+    var shareKind by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { runCatching { TvAccount.pullAndMerge(ctx) }
                 runCatching { FavNotify.schedule(ctx) } }
         favorites = Library.favorites(ctx)
+        watchCount = SharedLists.itemCount(ctx, SharedLists.KIND_WATCH)
     }
-    Column(Modifier.fillMaxSize().padding(40.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 28.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("علاقه‌مندی‌های من", color = Color.White, fontFamily = Vazir,
                 fontWeight = FontWeight.Bold, fontSize = 30.sp,
@@ -1111,11 +1261,26 @@ fun FavoritesScreen(open: (Movie) -> Unit, openNotifications: () -> Unit = {}) {
                 Icons.Filled.Notifications,
             ) { openNotifications() }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         if (!TvAccount.isLoggedIn(ctx))
             Text("این فهرست روی همین تلویزیون ذخیره می‌شود؛ برای همگام‌سازی با گوشی از «فریم من» وصل شو.",
                 color = Silver, fontFamily = Vazir, fontSize = 17.sp)
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TvButton("اشتراک علاقه‌مندی‌ها با QR", Icons.Filled.QrCode2) {
+                shareKind = SharedLists.KIND_FAVORITES
+            }
+            Spacer(Modifier.width(16.dp))
+            TvButton("اشتراک لیست تماشا با QR", Icons.Filled.QrCode2) {
+                shareKind = SharedLists.KIND_WATCH
+            }
+            Spacer(Modifier.width(18.dp))
+            Text(
+                "علاقه‌مندی: ${faDigits(favorites.size)} عنوان  •  " +
+                    "لیست تماشا: ${faDigits(watchCount)} عنوان",
+                color = Silver, fontFamily = Vazir, fontSize = 17.sp)
+        }
+        Spacer(Modifier.height(20.dp))
         if (favorites.isEmpty())
             Text("هنوز چیزی به علاقه‌مندی‌ها اضافه نکرده‌ای؛ در صفحه هر عنوان روی بوکمارک بزن.",
                 color = Silver, fontFamily = Vazir, fontSize = 20.sp)
@@ -1127,6 +1292,13 @@ fun FavoritesScreen(open: (Movie) -> Unit, openNotifications: () -> Unit = {}) {
         ) {
             items(favorites, key = { it.id + it.isTv }) { m -> PosterCard(m) { open(m) } }
         }
+    }
+    shareKind?.let { kind ->
+        ShareListQrDialog(
+            kind = kind,
+            listTitle = if (kind == SharedLists.KIND_WATCH) "لیست تماشا"
+                        else "لیست علاقه‌مندی",
+        ) { shareKind = null }
     }
 }
 
