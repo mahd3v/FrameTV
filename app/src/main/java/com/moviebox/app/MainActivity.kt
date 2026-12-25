@@ -372,25 +372,24 @@ fun Sidebar(tab: TvTab, select: (TvTab) -> Unit) {
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
     Column(
         Modifier.width(126.dp).fillMaxHeight().background(Color(0xFF0A0A0C))
-            .padding(vertical = 18.dp, horizontal = 10.dp),
+            .padding(vertical = 12.dp, horizontal = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("F", color = Red, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 38.sp)
+        Text("F", color = Red, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 34.sp)
         Text("FRAME TV", color = Color.White, fontFamily = Vazir,
             fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
         Text("BETA", color = Red, fontFamily = Vazir,
             fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(10.dp))
         val items = listOf(
             TvTab.HOME to (Icons.Filled.Home to "خانه"),
             TvTab.SEARCH to (Icons.Filled.Search to "جستجو"),
             TvTab.CALENDAR to (Icons.Filled.CalendarMonth to "تقویم"),
-            TvTab.BOX_OFFICE to (Icons.Filled.BarChart to "باکس‌آفیس"),
             TvTab.FAVORITES to (Icons.Filled.Favorite to "علاقه‌مندی"),
             TvTab.ACCOUNT to (Icons.Filled.Person to "فریم من"),
         )
         items.forEach { (t, pair) ->
-            val active = tab == t
+            val active = tab == t || (t == TvTab.CALENDAR && tab == TvTab.BOX_OFFICE)
             TvFocusable(
                 Modifier.fillMaxWidth(),
                 focusRequester = if (t == TvTab.HOME) firstFocus else null,
@@ -400,19 +399,19 @@ fun Sidebar(tab: TvTab, select: (TvTab) -> Unit) {
                     Modifier.fillMaxWidth()
                         .background(if (focused) Color(0xFF232328) else Color.Transparent,
                             RoundedCornerShape(12.dp))
-                        .padding(vertical = 9.dp),
+                        .padding(vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(pair.first, null,
                         tint = if (active || focused) Red else Silver,
-                        modifier = Modifier.size(27.dp))
-                    Spacer(Modifier.height(5.dp))
-                    Text(pair.second, fontFamily = Vazir, fontSize = 15.sp,
+                        modifier = Modifier.size(25.dp))
+                    Spacer(Modifier.height(3.dp))
+                    Text(pair.second, fontFamily = Vazir, fontSize = 14.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                         color = if (active || focused) Color.White else Silver)
                 }
             }
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(4.dp))
         }
     }
 }
@@ -602,7 +601,7 @@ fun HomeScreen(refreshTick: Int, open: (Movie) -> Unit) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("FRAME", color = Red, fontFamily = Vazir,
-                    fontWeight = FontWeight.Bold, fontSize = 38.sp)
+                    fontWeight = FontWeight.Bold, fontSize = 34.sp)
                 Spacer(Modifier.height(18.dp))
                 CircularProgressIndicator(color = Red)
             }
