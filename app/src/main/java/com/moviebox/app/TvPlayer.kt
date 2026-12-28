@@ -147,10 +147,18 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     var failed by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("در حال آماده‌سازی پخش…") }
     var note by remember { mutableStateOf<String?>(null) }
-    // نشانگر ±۱۰ ثانیه: جلو سمت راست، عقب سمت چپ، محو خودکار؛
-    // با هر بار زدن دوباره، تایمر محو از اول شروع می‌شود و گیر نمی‌کند
+    // نشانگر جلو/عقب: جلو سمت راست، عقب سمت چپ، محو خودکار؛
+    // با هر بار زدن دوباره، تایمر محو از اول شروع می‌شود و گیر نمی‌کند.
+    // نگه‌داشتن دکمه راست/چپ کنترل مثل کشیدن افقی گوشی است: مقدار
+    // جلو/عقب هنگام نگه‌داشتن بزرگ‌تر و پیش‌نمایش داده می‌شود و با
+    // رها کردن دکمه اعمال می‌شود؛ کنترل‌ها در این مدت باز نمی‌شوند.
     var seekHint by remember { mutableStateOf<Int?>(null) }
     var seekHintTick by remember { mutableIntStateOf(0) }
+    var seekHintTargetMs by remember { mutableStateOf<Long?>(null) }
+    var holdSeekDir by remember { mutableIntStateOf(0) }
+    var holdSeekKeyCode by remember { mutableIntStateOf(0) }
+    var holdSeekDownAt by remember { mutableLongStateOf(0L) }
+    var holdSeekBaseMs by remember { mutableLongStateOf(0L) }
     var errorRetries by remember { mutableIntStateOf(0) }
     var playbackErrorAt by remember { mutableLongStateOf(0L) }
     var playbackErrorCode by remember { mutableIntStateOf(0) }
@@ -694,8 +702,12 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     LaunchedEffect(note) {
         if (note != null) { delay(4000); note = null }
     }
-    LaunchedEffect(seekHintTick) {
-        if (seekHint != null) { delay(900); seekHint = null }
+    LaunchedEffect(seekHintTick, holdSeekDir) {
+        if (seekHint != null && holdSeekDir == 0) {
+            delay(900)
+            seekHint = null
+            seekHintTargetMs = null
+        }
     }
     LaunchedEffect(panel) {
         if (panel != TvPanel.NONE) {
@@ -719,14 +731,72 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         if (player.isPlaying) player.pause() else player.play()
         showControls = true
     }
-    fun seekBy(deltaMs: Long) {
+    fun seekBy(deltaMs: Long, revealControls: Boolean = true) {
         val end = if (durationMs > 0) durationMs - 1000 else Long.MAX_VALUE
         val target = (player.currentPosition + deltaMs).coerceIn(0, end.coerceAtLeast(0))
         player.seekTo(target)
         positionMs = target
-        seekHint = if (deltaMs >= 0) 10 else -10
+        seekHint = (deltaMs / 1000).toInt()
+        seekHintTargetMs = target
         seekHintTick++
-        showControls = true
+        if (revealControls) showControls = true
+    }
+
+    // معادل کشیدن افقی گوشی روی ریموت: زدن کوتاه ۱۰ ثانیه است؛ هرچه
+    // دکمه بیشتر نگه داشته شود مقدار بزرگ‌تر می‌شود (تا ۱۸۰ ثانیه).
+    fun holdSeekSeconds(eventAt: Long): Int {
+        val heldMs = (eventAt - holdSeekDownAt).coerceAtLeast(0L)
+        if (heldMs < 450L) return 10
+        return (10 + ((heldMs - 450L) / 1000.0 * 30.0).toInt())
+            .coerceIn(10, 180)
+    }
+    fun previewHoldSeek(eventAt: Long) {
+        if (holdSeekDir == 0) return
+        val secs = holdSeekSeconds(eventAt)
+        val end = if (durationMs > 0) durationMs - 1000 else Long.MAX_VALUE
+        seekHint = holdSeekDir * secs
+        seekHintTargetMs = (holdSeekBaseMs + holdSeekDir * secs * 1000L)
+            .coerceIn(0, end.coerceAtLeast(0))
+        seekHintTick++
+    }
+    fun beginHoldSeek(dir: Int, keyCode: Int, eventAt: Long) {
+        if (holdSeekDir == dir && holdSeekKeyCode == keyCode) {
+            previewHoldSeek(eventAt)
+            return
+        }
+        holdSeekDir = dir
+        holdSeekKeyCode = keyCode
+        holdSeekDownAt = eventAt
+        holdSeekBaseMs = player.currentPosition
+        showControls = false
+        runCatching { rootFocus.requestFocus() }
+        previewHoldSeek(eventAt)
+    }
+    fun finishHoldSeek(keyCode: Int, eventAt: Long): Boolean {
+        if (holdSeekDir == 0 || holdSeekKeyCode != keyCode) return false
+        val secs = holdSeekSeconds(eventAt)
+        val dir = holdSeekDir
+        val end = if (durationMs > 0) durationMs - 1000 else Long.MAX_VALUE
+        val target = (holdSeekBaseMs + dir * secs * 1000L)
+            .coerceIn(0, end.coerceAtLeast(0))
+        holdSeekDir = 0
+        holdSeekKeyCode = 0
+        player.seekTo(target)
+        positionMs = target
+        seekHint = dir * secs
+        seekHintTargetMs = target
+        seekHintTick++
+        showControls = false
+        runCatching { rootFocus.requestFocus() }
+        return true
+    }
+
+    // اگر رویداد رها کردن دکمه به هر دلیل نرسد، نگه‌داشتن گیر نمی‌کند
+    LaunchedEffect(holdSeekDir, holdSeekDownAt) {
+        if (holdSeekDir != 0) {
+            delay(12_000)
+            finishHoldSeek(holdSeekKeyCode, android.os.SystemClock.uptimeMillis())
+        }
     }
 
     BackHandler {
@@ -750,13 +820,34 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         Modifier.fillMaxSize().background(Color.Black)
             .focusRequester(rootFocus).focusable()
             .onPreviewKeyEvent { ev ->
+                val native = ev.nativeKeyEvent
+                if (ev.type == KeyEventType.KeyUp) {
+                    return@onPreviewKeyEvent finishHoldSeek(
+                        native.keyCode, native.eventTime)
+                }
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (ev.nativeKeyEvent.keyCode) {
+                // هنگام نگه‌داشتن یک جهت، جهت مخالف وسط کار وارد نمی‌شود
+                if (holdSeekDir != 0 && native.keyCode != holdSeekKeyCode &&
+                    native.keyCode in intArrayOf(
+                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.KEYCODE_MEDIA_REWIND,
+                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)) {
+                    return@onPreviewKeyEvent true
+                }
+                when (native.keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY -> { player.play(); showControls = true; true }
                     KeyEvent.KEYCODE_MEDIA_PAUSE -> { player.pause(); showControls = true; true }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { togglePlay(); true }
-                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(10_000); true }
-                    KeyEvent.KEYCODE_MEDIA_REWIND -> { seekBy(-10_000); true }
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        if (panel == TvPanel.NONE) {
+                            beginHoldSeek(1, native.keyCode, native.downTime); true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        if (panel == TvPanel.NONE) {
+                            beginHoldSeek(-1, native.keyCode, native.downTime); true
+                        } else false
+                    }
                     KeyEvent.KEYCODE_MEDIA_NEXT -> { goNextEpisode(); true }
                     KeyEvent.KEYCODE_CAPTIONS -> {
                         if (panel == TvPanel.SUBTITLE) panel = TvPanel.NONE
@@ -765,10 +856,17 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                     }
                     else -> {
                         if (!showControls && panel == TvPanel.NONE) {
-                            // کنترل‌ها مخفی‌اند: چپ/راست جلو و عقب، وسط پخش/توقف، بقیه فقط نمایش
-                            when (ev.nativeKeyEvent.keyCode) {
-                                KeyEvent.KEYCODE_DPAD_LEFT -> { seekBy(-10_000); true }
-                                KeyEvent.KEYCODE_DPAD_RIGHT -> { seekBy(10_000); true }
+                            // کنترل‌ها مخفی‌اند: راست/چپ کنترل معادل دابل‌تپ
+                            // و کشیدن گوشی است؛ زدن کوتاه ۱۰ ثانیه، نگه‌داشتن
+                            // طولانی جلو/عقب بیشتر، فقط با نشانگر و بدون
+                            // باز شدن کنترل‌ها. وسط پخش/توقف، بالا/پایین نمایش.
+                            when (native.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    beginHoldSeek(-1, native.keyCode, native.downTime); true
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    beginHoldSeek(1, native.keyCode, native.downTime); true
+                                }
                                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
                                 KeyEvent.KEYCODE_NUMPAD_ENTER -> { togglePlay(); true }
                                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
@@ -846,12 +944,23 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(
-                            if (hint > 0) Icons.Filled.Forward10
-                            else Icons.Filled.Replay10,
+                            when {
+                                hint > 10 -> Icons.Filled.FastForward
+                                hint < -10 -> Icons.Filled.FastRewind
+                                hint > 0 -> Icons.Filled.Forward10
+                                else -> Icons.Filled.Replay10
+                            },
                             null, tint = Color.White, modifier = Modifier.size(64.dp))
-                        Text(if (hint > 0) "+۱۰ ثانیه" else "−۱۰ ثانیه",
+                        Text(
+                            (if (hint > 0) "+" else "−") +
+                                faDigits(kotlin.math.abs(hint)) + " ثانیه",
                             color = Color.White, fontFamily = Vazir,
                             fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                        seekHintTargetMs?.let { target ->
+                            Text(tvFmt(target),
+                                color = Silver, fontFamily = Vazir,
+                                fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                        }
                     }
                 }
             }
