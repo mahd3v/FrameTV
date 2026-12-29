@@ -12,6 +12,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * کش فریم (نسخه ۲٫۹): داده خانه/جستجو/ژانر/جزئیات در حافظه + دیسک نگه داشته می‌شود
@@ -326,7 +329,8 @@ object FrameCache {
             a.optJSONObject(i)?.let { e ->
                 Episode(e.optInt("season"), e.optInt("number"), e.optString("name"),
                     e.optString("overview"), e.optString("still"),
-                    e.optDouble("rating").takeIf { it.isFinite() } ?: 0.0)
+                    e.optDouble("rating").takeIf { it.isFinite() } ?: 0.0,
+                    runtimeMin = e.optInt("runtimeMin").takeIf { it in 1..600 } ?: 0)
             }
         }
         if (eps.isEmpty()) return null
@@ -346,6 +350,7 @@ object FrameCache {
                         put("season", e.season); put("number", e.number); put("name", e.name)
                         put("overview", e.overview); put("still", e.still)
                         put("rating", if (e.rating.isFinite()) e.rating else 0.0)
+                        put("runtimeMin", e.runtimeMin)
                     })
                 }
             })
@@ -412,6 +417,17 @@ object ImageCache {
     private val inFlight = ConcurrentHashMap<String, LoadSlot>()
     // سقف اتصال هم‌زمان؛ ده‌ها دانلود هم‌زمان روی اینترنت کند همه را کند می‌کند
     private val gate = java.util.concurrent.Semaphore(6)
+    // تصویرهای کامل دامنه فریم روی اینترنت کند با سه اتصال قابل‌اتکاترند؛
+    // شش دانلود هم‌زمان باعث timeout و قاب جایگزین بعضی کارت‌ها می‌شد.
+    private val frameGate = java.util.concurrent.Semaphore(3)
+    // همان پشته شبکه‌ای که JSON تقویم را روی اینترنت ایران می‌آورد؛
+    // HttpURLConnection برای تصویرهای دامنه فریم روی گوشی محمد همه را
+    // بی‌صدا شکست می‌داد و قاب‌ها خالی می‌ماندند.
+    private val frameHttp = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(90, TimeUnit.SECONDS)
+        .build()
     private val saveCount = java.util.concurrent.atomic.AtomicInteger(0)
     // اگر مسیر مستقیم TMDB یک بار شکست خورد، تا ۱۰ دقیقه بقیه مستقیم سراغ واسط می‌روند
     @Volatile private var tmdbDirectBadUntil = 0L
@@ -483,9 +499,39 @@ object ImageCache {
             url.removePrefix("https://").removePrefix("http://"), "UTF-8") +
             "&output=webp&q=80"
 
+    private fun fetchFrameBytes(url: String): ByteArray? {
+        repeat(3) { attempt ->
+            if (attempt > 0) {
+                runCatching { Thread.sleep(if (attempt == 1) 1_000L else 3_000L) }
+            }
+            val bytes = runCatching {
+                val request = Request.Builder().url(url)
+                    .header("User-Agent", "FrameTV/3.0 Android")
+                    .header("Accept", "image/*")
+                    .build()
+                frameHttp.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    val body = response.body ?: return@use null
+                    val cap = 12L * 1024 * 1024
+                    if (body.contentLength() > cap) return@use null
+                    body.bytes().takeIf { it.isNotEmpty() && it.size <= cap }
+                }
+            }.getOrNull()
+            if (bytes != null) return bytes
+        }
+        return null
+    }
+
     private fun fetchNetwork(url: String): ByteArray? {
-        gate.acquire()
+        val isFrame = url.startsWith("https://frameapp.cv/")
+        val selectedGate = if (isFrame) frameGate else gate
+        selectedGate.acquire()
         try {
+            if (isFrame) {
+                // HttpURLConnection روی گوشی محمد برای دامنه فریم شکست
+                // می‌خورد؛ فقط OkHttp و تلاش دوباره همان تصویر کامل.
+                return fetchFrameBytes(url)
+            }
             if (!url.contains("image.tmdb.org")) return fetchBytes(url)
             // بدون فیلترشکن مسیر مستقیم TMDB بسته/کند است؛ اول واسط سبک (webp)
             val proxyFirst = Api.iranMode || System.currentTimeMillis() < tmdbDirectBadUntil
@@ -497,7 +543,7 @@ object ImageCache {
             if (direct != null) return direct
             tmdbDirectBadUntil = System.currentTimeMillis() + 10 * 60 * 1000L
             return fetchBytes(proxied(url))
-        } finally { gate.release() }
+        } finally { selectedGate.release() }
     }
 
     /** روی IO صدا زده شود: اول حافظه/دیسک، بعد شبکه؛ دانلود تکراری هم‌زمان یکی می‌شود. */
