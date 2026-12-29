@@ -97,7 +97,7 @@ private val PanelBorder = Color(0xFF26262B)
 private val ChipBg = Color(0xFF1B1B1F)
 
 /** فاصله محتوای اصلی از لبه راست؛ ریل شناور روی همین ناحیه می‌نشیند. */
-private val ContentStart = 128.dp
+private val ContentStart = 40.dp
 private val ContentEnd = 36.dp
 
 class MainActivity : ComponentActivity() {
@@ -192,7 +192,7 @@ fun TvApp() {
     var showSmartSearch by remember { mutableStateOf(false) }
     var showTaste by remember { mutableStateOf(false) }
     var seeAll by remember { mutableStateOf<TvSeeAll?>(null) }
-    var librarySection by remember { mutableIntStateOf(1) }
+    var librarySection by remember { mutableIntStateOf(0) }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
@@ -216,7 +216,6 @@ fun TvApp() {
                 Api.probeMode(Prefs.tmdbKey(ctx))
                 runCatching { TvAccount.pullAndMerge(ctx) }
                 runCatching { FavNotify.schedule(ctx) }
-                runCatching { FrameDownloads.recover(ctx) }
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { /* سنجش شبکه ناموفق نباید ورود را ببندد */ }
@@ -328,10 +327,11 @@ fun TvApp() {
             }
             else -> {
                 BackHandler(enabled = tab != TvTab.HOME) { tab = TvTab.HOME }
-                // ریل شناور روی همه صفحه‌های اصلی است؛ جستجو هم ریل دارد.
-                // محتوا تمام‌صفحه است و خودش از راست برای ریل جا می‌گذارد
-                // تا بک‌دراپ هیرو زیر ریل هم ادامه پیدا کند.
-                Box(Modifier.fillMaxSize()) {
+                // ریل کنار محتواست، نه روی آن؛ مثل نسخه اصلی تی‌وی تا
+                // جستجوی فوکوس ریموت هندسه ساده و روان داشته باشد.
+                Row(Modifier.fillMaxSize()) {
+                    Sidebar(tab) { tab = it }
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
                     when (tab) {
                         TvTab.HOME -> HomeScreen(
                             refreshTick = homeTick,
@@ -369,24 +369,6 @@ fun TvApp() {
                             onSectionChange = { librarySection = it },
                             open = { detailStack = listOf(it) },
                             resume = { resume(it) },
-                            playDownload = { entry ->
-                                val local = entry.filePath
-                                play = PlayReq(
-                                    Movie(
-                                        id = "download" + entry.magnet.hashCode(),
-                                        title = entry.title, year = 0, rating = 0.0,
-                                        poster = entry.poster, backdrop = "",
-                                        overview = "", genres = emptyList(),
-                                        imdb = "", runtime = 0),
-                                    Source(entry.title, "", "", 0, 0,
-                                        if (local.isBlank() &&
-                                            !entry.magnet.startsWith("http"))
-                                            entry.magnet else "", "",
-                                        url = local.ifBlank {
-                                            if (entry.magnet.startsWith("http"))
-                                                entry.magnet else ""
-                                        }))
-                            },
                             openSmart = { movie ->
                                 smartTarget = Triple(movie, 0, 0)
                             },
@@ -394,7 +376,7 @@ fun TvApp() {
                         )
                         TvTab.ACCOUNT -> AccountScreen(openTaste = { showTaste = true }, openSmart = { showSmartSearch = true })
                     }
-                    Sidebar(tab) { tab = it }
+                    }
                 }
             }
         }
@@ -564,7 +546,7 @@ fun Poster(url: String, modifier: Modifier, contentScale: ContentScale = Content
     }
 }
 
-// ---------- ریل شناور باریک سمت راست ----------
+// ---------- ریل باریک سمت راست، کنار محتوا مثل نسخه اصلی ----------
 @Composable
 fun Sidebar(tab: TvTab, select: (TvTab) -> Unit) {
     val items = listOf(
@@ -574,51 +556,54 @@ fun Sidebar(tab: TvTab, select: (TvTab) -> Unit) {
         TvTab.LIBRARY to (Icons.Filled.VideoLibrary to "کتابخانه"),
         TvTab.ACCOUNT to (Icons.Filled.Person to "فریم من"),
     )
-    Box(Modifier.fillMaxSize()) {
-        Column(
-            Modifier.align(Alignment.CenterStart)
-                .padding(start = 16.dp, top = 16.dp, bottom = 16.dp)
-                .width(92.dp).fillMaxHeight()
-                .clip(RoundedCornerShape(30.dp))
-                .background(Color.Black.copy(alpha = 0.88f))
-                .border(1.dp, PanelBorder, RoundedCornerShape(30.dp))
-                .padding(vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            TvFrameLogo(size = 46.dp)
-            Spacer(Modifier.weight(1f))
-            items.forEach { (t, pair) ->
-                val active = tab == t ||
-                    (t == TvTab.CALENDAR && tab == TvTab.BOX_OFFICE)
-                TvFocusable(
-                    Modifier.width(74.dp).height(if (active) 68.dp else 56.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    focusScale = 1.06f,
-                    onClick = { select(t) },
-                ) { focused ->
-                    Column(
-                        Modifier.fillMaxSize()
-                            .background(if (active) Red else Color.Transparent,
-                                RoundedCornerShape(22.dp)),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(pair.first, pair.second,
-                            tint = if (active || focused) Color.White else Silver,
-                            modifier = Modifier.size(29.dp))
-                        // فقط بخش فعال برچسب دارد؛ بقیه فقط آیکن‌اند
-                        if (active) {
-                            Spacer(Modifier.height(3.dp))
-                            Text(pair.second, color = Color.White,
-                                fontFamily = Vazir, fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp, maxLines = 1)
-                        }
-                    }
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    Column(
+        Modifier.width(124.dp).fillMaxHeight()
+            .padding(start = 16.dp, top = 16.dp, bottom = 16.dp)
+            .clip(RoundedCornerShape(30.dp))
+            .background(Color.Black.copy(alpha = 0.88f))
+            .border(1.dp, PanelBorder, RoundedCornerShape(30.dp))
+            .padding(vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        TvFrameLogo(size = 46.dp)
+        Spacer(Modifier.weight(1f))
+        items.forEach { (t, pair) ->
+            val active = tab == t ||
+                (t == TvTab.CALENDAR && tab == TvTab.BOX_OFFICE)
+            // ارتفاع ثابت برای همه: با فعال‌شدن، جای بقیه جابه‌جا نمی‌شود
+            TvFocusable(
+                Modifier.width(84.dp).height(68.dp),
+                shape = RoundedCornerShape(22.dp),
+                focusScale = 1.05f,
+                focusRequester = if (t == TvTab.HOME) firstFocus else null,
+                onClick = { select(t) },
+            ) { focused ->
+                Column(
+                    Modifier.fillMaxSize()
+                        .background(
+                            when {
+                                active -> Red
+                                focused -> Color(0xFF232328)
+                                else -> Color.Transparent
+                            }, RoundedCornerShape(22.dp)),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(pair.first, pair.second,
+                        tint = if (active || focused) Color.White else Silver,
+                        modifier = Modifier.size(29.dp))
+                    Spacer(Modifier.height(3.dp))
+                    Text(pair.second,
+                        color = if (active || focused) Color.White else Silver,
+                        fontFamily = Vazir, fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp, maxLines = 1)
                 }
-                Spacer(Modifier.height(10.dp))
             }
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(10.dp))
         }
+        Spacer(Modifier.weight(1f))
     }
 }
 
@@ -1197,13 +1182,7 @@ fun HomeScreen(
             }
         }
     }
-    // فوکوس اول روی محتواست (دکمه پخش هیرو)، نه روی ریل
-    LaunchedEffect(hero?.id) {
-        if (hero != null) {
-            delay(120)
-            runCatching { heroPlayFocus.requestFocus() }
-        }
-    }
+    // فوکوس اول روی ریل است، مثل نسخه اصلی؛ با چپ ریموت وارد محتوا می‌شود.
 
     fun playTrailer(movie: Movie) {
         if (trailerBusy) return
@@ -1251,20 +1230,12 @@ fun HomeScreen(
         // حدود ۷ پوستر در هر ردیف دیده می‌شود (آخری نیمه‌کاره، نشانه اسکرول)
         val posterW = ((maxWidth - ContentStart - ContentEnd - 72.dp) / 7.15f)
             .coerceIn(104.dp, 172.dp)
-        val heroH = (maxHeight * 0.82f).coerceIn(380.dp, 580.dp)
+        val heroH = (maxHeight * 0.62f).coerceIn(360.dp, 460.dp)
 
         // ردیف‌ها به ترتیب گوشی: ادامه تماشا، لیست تماشا، هوش مصنوعی، ردیف‌های ثابت.
         // اولین ردیف روی پایین بک‌دراپ هیرو می‌نشیند.
         val fixedRows = displayRows.filter {
             it.second.isNotEmpty() || it.first == ANIME_ROW_TITLE
-        }
-        // اولین ردیف روی هیرو می‌نشیند؛ بقیه در ادامه صفحه می‌آیند
-        val firstRowKind = when {
-            hero == null -> "none"
-            continueList.isNotEmpty() -> "continue"
-            watchlist.isNotEmpty() -> "watchlist"
-            fixedRows.isNotEmpty() -> "fixed"
-            else -> "none"
         }
 
         @Composable
@@ -1390,21 +1361,12 @@ fun HomeScreen(
                                 Icons.Filled.Movie) { playTrailer(hero) }
                         }
                     }
-                    // ردیف اول روی لبه پایین بک‌دراپ هم‌پوشانی دارد
-                    Column(Modifier.padding(top = heroH - 118.dp)) {
-                        when (firstRowKind) {
-                            "continue" -> ContinueRow()
-                            "watchlist" -> WatchlistRow()
-                            "fixed" -> FixedRow(fixedRows.first().first,
-                                fixedRows.first().second)
-                        }
-                    }
                 }
             }
-            if (continueList.isNotEmpty() && firstRowKind != "continue") {
+            if (continueList.isNotEmpty()) {
                 item(key = "continue") { ContinueRow() }
             }
-            if (watchlist.isNotEmpty() && firstRowKind != "watchlist") {
+            if (watchlist.isNotEmpty()) {
                 item(key = "watchlist") { WatchlistRow() }
             }
             // ردیف پیشنهاد هوش مصنوعی (فایل Smart)؛ خاموش باشد خودش نمی‌آید
@@ -1415,9 +1377,7 @@ fun HomeScreen(
                         AiRecommendationsRow(open, hearts, watchlist, continueList)
                 }
             }
-            val restRows = if (firstRowKind == "fixed")
-                fixedRows.drop(1) else fixedRows
-            items(restRows, key = { it.first }) { (title, movies) ->
+            items(fixedRows, key = { it.first }) { (title, movies) ->
                 FixedRow(title, movies)
             }
             if (displayRows.all { it.second.isEmpty() }) item(key = "empty") {
@@ -2263,23 +2223,21 @@ fun SearchResultCard(movie: Movie, s: Float, onClick: () -> Unit) {
     PosterCard(movie, width = (124f * s).dp) { onClick() }
 }
 
-// ---------- کتابخانه: ۵ بخش با قرص‌های سگمنتی، ۶ پوستر در هر ردیف ----------
+// ---------- کتابخانه تی‌وی: ۴ بخش، بدون دانلود ----------
 
 @Composable
 fun LibraryScreen(
-    initialSection: Int = 1,
+    initialSection: Int = 0,
     onSectionChange: (Int) -> Unit = {},
     open: (Movie) -> Unit,
     resume: (ContinueEntry) -> Unit = { open(it.movie) },
-    playDownload: (DownloadEntry) -> Unit = {},
     openSmart: (Movie) -> Unit = {},
     openNotifications: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     var section by remember {
-        mutableIntStateOf(initialSection.coerceIn(0, 4))
+        mutableIntStateOf(initialSection.coerceIn(0, 3))
     }
-    var downloads by remember { mutableStateOf(Library.downloads(ctx)) }
     var watchlist by remember { mutableStateOf(Library.watchlist(ctx)) }
     var hearts by remember { mutableStateOf(Library.heartFavorites(ctx)) }
     var tracking by remember {
@@ -2290,7 +2248,6 @@ fun LibraryScreen(
     val segmentFocus = remember { FocusRequester() }
 
     fun refresh() {
-        downloads = Library.downloads(ctx)
         watchlist = Library.watchlist(ctx)
         hearts = Library.heartFavorites(ctx)
         tracking = FavNotify.smartRules(ctx).filter { it.anyEnabled }
@@ -2302,20 +2259,11 @@ fun LibraryScreen(
             runCatching { FavNotify.schedule(ctx) }
         }
         refresh()
-        delay(80)
-        runCatching { segmentFocus.requestFocus() }
-    }
-    // پیشرفت صف دانلود زنده تازه می‌شود
-    LaunchedEffect(section) {
-        while (section == 0) {
-            delay(1500)
-            downloads = Library.downloads(ctx)
-        }
     }
 
-    val labels = listOf("دانلود", "تماشا", "علاقه‌مندی‌ها", "پیگیری", "مشاهده‌ها")
+    val labels = listOf("تماشا", "علاقه‌مندی‌ها", "پیگیری", "مشاهده‌ها")
     val counts = listOf(
-        downloads.size, watchlist.size, hearts.size, tracking.size,
+        watchlist.size, hearts.size, tracking.size,
         seen.distinctBy { it.movie.id to it.movie.isTv }.size,
     )
 
@@ -2410,18 +2358,18 @@ fun LibraryScreen(
         Spacer(Modifier.height(18.dp))
 
         // اشتراک QR برای لیست تماشا و علاقه‌مندی‌ها
-        if (section == 1 || section == 2) {
+        if (section == 0 || section == 1) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TvButton(
-                    if (section == 1) "اشتراک لیست تماشا با QR"
+                    if (section == 0) "اشتراک لیست تماشا با QR"
                     else "اشتراک علاقه‌مندی‌ها با QR",
                     Icons.Filled.QrCode2) {
-                    shareKind = if (section == 1) SharedLists.KIND_WATCH
+                    shareKind = if (section == 0) SharedLists.KIND_WATCH
                         else SharedLists.KIND_FAVORITES
                 }
                 Spacer(Modifier.width(16.dp))
                 Text(
-                    if (section == 1)
+                    if (section == 0)
                         "روی روبان صفحه هر عنوان بزن تا اینجا بیاید."
                     else "روی قلب صفحه هر عنوان بزن تا اینجا بیاید.",
                     color = Silver, fontFamily = Vazir, fontSize = 16.sp)
@@ -2432,62 +2380,7 @@ fun LibraryScreen(
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val cellW = ((maxWidth - 80.dp) / 6f).coerceIn(104.dp, 168.dp)
             when (section) {
-                0 -> if (downloads.isEmpty()) LibraryEmpty(
-                    Icons.Filled.CloudDownload, "هیچ دانلودی یافت نشد",
-                    "از صفحه هر فیلم یا سریال دانلود را بزن تا اینجا بیاید.")
-                else LazyVerticalGrid(
-                    columns = GridCells.Fixed(6),
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
-                    contentPadding = PaddingValues(bottom = 36.dp, top = 4.dp),
-                ) {
-                    items(downloads,
-                        key = { it.magnet + it.title }) { entry ->
-                        val localFile = entry.filePath
-                            .takeIf { it.isNotBlank() }?.let { File(it) }
-                        val playable = entry.done ||
-                            (localFile != null && localFile.exists()) ||
-                            entry.magnet.isNotBlank()
-                        Column {
-                        PosterCard(
-                            entry.movieSnapshot(),
-                            subtitle = when (entry.effectiveStatus) {
-                                DownloadStatus.COMPLETED -> "دانلود شده"
-                                DownloadStatus.DOWNLOADING ->
-                                    "در حال دانلود ${faDigits((entry.progress * 100).toInt())}٪"
-                                DownloadStatus.PAUSED -> "متوقف شده"
-                                DownloadStatus.FAILED -> "ناموفق"
-                                else -> "در صف دانلود"
-                            },
-                            width = cellW,
-                            progress = if (entry.effectiveStatus ==
-                                DownloadStatus.DOWNLOADING)
-                                entry.progress else -1f,
-                            badge = Icons.Filled.Download,
-                        ) {
-                            if (playable) playDownload(entry)
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (entry.effectiveStatus == DownloadStatus.DOWNLOADING ||
-                                entry.effectiveStatus == DownloadStatus.QUEUED)
-                                TvChip("توقف", false) {
-                                    FrameDownloads.pause(ctx, entry.id); refresh()
-                                }
-                            if (entry.effectiveStatus == DownloadStatus.PAUSED ||
-                                entry.effectiveStatus == DownloadStatus.FAILED)
-                                TvChip("ادامه", false) {
-                                    FrameDownloads.resume(ctx, entry.id); refresh()
-                                }
-                            TvChip("حذف", false) {
-                                FrameDownloads.delete(ctx, entry); refresh()
-                            }
-                        }
-                        }
-                    }
-                }
-                1 -> if (watchlist.isEmpty()) LibraryEmpty(
+                0 -> if (watchlist.isEmpty()) LibraryEmpty(
                     Icons.Filled.Bookmark, "لیست تماشایت خالی است",
                     "روی روبان بالای صفحه هر فیلم و سریال بزن تا اینجا بیاید.")
                 else LazyVerticalGrid(
@@ -2502,15 +2395,10 @@ fun LibraryScreen(
                             PosterCard(m, width = cellW, ribbon = true) {
                                 open(m)
                             }
-                            LibraryRemoveButton(
-                                Icons.Filled.Bookmark, "حذف از لیست تماشا") {
-                                Library.toggleWatchlist(ctx, m)
-                                refresh()
-                            }
                         }
                     }
                 }
-                2 -> if (hearts.isEmpty()) LibraryEmpty(
+                1 -> if (hearts.isEmpty()) LibraryEmpty(
                     Icons.Filled.Favorite, "هنوز علاقه‌مندی نداری",
                     "روی قلب بالای صفحه هر فیلم و سریال بزن تا اینجا بیاید.")
                 else LazyVerticalGrid(
@@ -2524,16 +2412,10 @@ fun LibraryScreen(
                         Box {
                             PosterCard(m, width = cellW,
                                 badge = Icons.Filled.Favorite) { open(m) }
-                            LibraryRemoveButton(
-                                Icons.Filled.Favorite,
-                                "حذف از علاقه‌مندی‌ها") {
-                                Library.toggleHeartFavorite(ctx, m)
-                                refresh()
-                            }
                         }
                     }
                 }
-                3 -> if (tracking.isEmpty()) LibraryEmpty(
+                2 -> if (tracking.isEmpty()) LibraryEmpty(
                     Icons.Filled.Notifications, "هنوز چیزی را پیگیری نمی‌کنی",
                     "روی زنگوله بالای صفحه هر فیلم و سریال بزن تا از قسمت " +
                         "جدید و کیفیت بهترش باخبر شوی و اینجا بیاید.")
@@ -2549,11 +2431,6 @@ fun LibraryScreen(
                             PosterCard(rule.movie, width = cellW,
                                 badge = Icons.Filled.Notifications) {
                                 open(rule.movie)
-                            }
-                            LibraryRemoveButton(
-                                Icons.Filled.Notifications,
-                                "تنظیمات پیگیری") {
-                                openSmart(rule.movie)
                             }
                         }
                     }
@@ -2586,12 +2463,6 @@ fun LibraryScreen(
                                     width = cellW, progress = frac,
                                     badge = Icons.Filled.Visibility,
                                 ) { resume(e) }
-                                LibraryRemoveButton(
-                                    Icons.Filled.Close,
-                                    "حذف از مشاهده‌ها") {
-                                    Library.removeContinue(ctx, e)
-                                    refresh()
-                                }
                             }
                         }
                     }
@@ -2649,7 +2520,7 @@ private fun LibraryEmpty(icon: ImageVector, title: String, hint: String) {
 @Composable
 fun FavoritesScreen(open: (Movie) -> Unit, openNotifications: () -> Unit = {}) {
     LibraryScreen(
-        initialSection = 2, open = open,
+        initialSection = 1, open = open,
         openNotifications = openNotifications)
 }
 
@@ -2690,10 +2561,6 @@ fun AccountScreen(openTaste: () -> Unit = {}, openSmart: () -> Unit = {}) {
         }
     }
 
-    LaunchedEffect(Unit) {
-        delay(100)
-        runCatching { firstFocus.requestFocus() }
-    }
     LaunchedEffect(tvLoggedIn) {
         if (!tvLoggedIn && pairing == null) newPairing()
     }

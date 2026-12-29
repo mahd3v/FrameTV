@@ -617,10 +617,6 @@ private fun DetailInner(movie0: Movie, initialSeason: Int, initialEpisode: Int,
                                 color = Silver, fontFamily = Vazir, fontSize = 19.sp,
                                 modifier = Modifier.padding(top = 16.dp))
                     }
-                    if (boxMode == "download") {
-                        Spacer(Modifier.height(16.dp))
-                        SeasonDownloadCard(movie, season, episodes)
-                    }
                     val recapEp = selectedEp
                     if (recapEp != null && (recapEp.number > 1 || recapEp.season > 1)) {
                         Spacer(Modifier.height(14.dp))
@@ -670,10 +666,7 @@ private fun DetailInner(movie0: Movie, initialSeason: Int, initialEpisode: Int,
                         Spacer(Modifier.height(14.dp))
                         SourceLinkRows(epSources, epLoading, mode = boxMode,
                             firstFocus = qualityFocus) { src ->
-                            if (boxMode == "download") {
-                                startOfflineDownload(ctx, movie, src, scope,
-                                    selEp.season, selEp.number)
-                            } else onPlay(PlayReq(movie, src,
+                            onPlay(PlayReq(movie, src,
                                 epLabel = "فصل ${selEp.season} قسمت ${selEp.number}",
                                 season = selEp.season, episode = selEp.number,
                                 sources = epSources))
@@ -685,9 +678,7 @@ private fun DetailInner(movie0: Movie, initialSeason: Int, initialEpisode: Int,
                 if (boxMode != null && !movie.isTv) {
                     Spacer(Modifier.height(10.dp))
                     SourceLinkRows(sources, loading, mode = boxMode) { src ->
-                        if (boxMode == "download") {
-                            startOfflineDownload(ctx, movie, src, scope)
-                        } else onPlay(PlayReq(movie, src, sources = sources))
+                        onPlay(PlayReq(movie, src, sources = sources))
                     }
                 }
             }
@@ -921,15 +912,11 @@ private fun PlayDownloadPills(sources: List<Source>, loading: Boolean,
             .background(Color(0xFF141414))
             .border(1.dp, Color(0xFF333333), RoundedCornerShape(50))
             .padding(5.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            // تی‌وی فقط پخش آنلاین دارد؛ دانلود روی تی‌وی نیست
             DetailActionBox("پخش آنلاین", Icons.Filled.PlayArrow,
-                active = mode == "play", primary = mode != "download",
+                active = mode == "play", primary = true,
                 modifier = Modifier.weight(1f), focusRequester = focusRequester) {
                 onMode(if (mode == "play") null else "play")
-            }
-            DetailActionBox("دانلود", Icons.Filled.Download,
-                active = mode == "download", primary = mode == "download",
-                modifier = Modifier.weight(1f)) {
-                onMode(if (mode == "download") null else "download")
             }
         }
         Text(sourceSummary(sources, loading), color = Silver, fontFamily = Vazir,
