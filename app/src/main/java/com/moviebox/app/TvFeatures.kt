@@ -67,9 +67,11 @@ private fun Modifier.tvClickable(
             val scale = if (focused) 1.03f else 1f
             scaleX = scale; scaleY = scale
         }
-        .border(if (focused) 3.dp else 0.dp,
-            if (focused) Red else Color.Transparent, shape)
-        .onFocusChanged { focused = it.isFocused }
+        // کادر قرمز کم‌رنگ دور مورد انتخاب‌شده با ریموت (تقویم و بقیه)؛
+        // ضخامت ثابت است تا با فوکوس، چیدمان جابه‌جا نشود.
+        .border(3.dp,
+            if (focused) Red.copy(alpha = 0.65f) else Color.Transparent, shape)
+        .onFocusChanged { focused = it.isFocused || it.hasFocus }
         .clickable { onClick() }
 }
 

@@ -978,21 +978,24 @@ fun ContinueCard(entry: ContinueEntry, width: Dp, onClick: () -> Unit) {
     }
 }
 
-/** عنوان ردیف بدون زیرخط؛ «مشاهده همه» قرصی روبه‌روی عنوان است. */
+/** عنوان ردیف راست؛ «مشاهده همه» چپ‌ترین نقطه ردیف، آخرِ آخر. */
 @Composable
 fun RowTitle(title: String, onSeeAll: (() -> Unit)? = null) {
-    Row(
+    // Box با تراز صریح: در RTL ‏CenterStart راست و CenterEnd چپ است.
+    // چیدمان قبلی (عنوان وزن‌دار + Spacer وزن‌دار) دکمه را وسط نگه می‌داشت.
+    Box(
         Modifier.fillMaxWidth()
             .padding(start = ContentStart, end = ContentEnd, top = 6.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, color = Color.White, fontFamily = Vazir,
             fontWeight = FontWeight.Bold, fontSize = 24.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false))
-        Spacer(Modifier.weight(1f))
+            modifier = Modifier.align(Alignment.CenterStart)
+                .padding(end = 190.dp))
         if (onSeeAll != null) {
-            TvFocusable(shape = RoundedCornerShape(50), focusScale = 1.05f,
+            TvFocusable(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                shape = RoundedCornerShape(50), focusScale = 1.05f,
                 onClick = onSeeAll) { focused ->
                 Row(
                     Modifier.background(

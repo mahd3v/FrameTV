@@ -1245,7 +1245,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
 
                 Column(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .padding(horizontal = 52.dp, vertical = 28.dp),
+                        .padding(horizontal = 40.dp, vertical = 28.dp),
                 ) {
                     // ردیف وسط: جلو (راست) ، پخش/توقف، عقب (چپ) — مثل گوشی
                     Row(
@@ -1375,7 +1375,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                     // ردیف دکمه‌های پایین
                     Row(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (req.movie.isTv && req.season > 0) {
@@ -1383,6 +1383,8 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                 Icons.Filled.SkipNext,
                                 if (nextBusy) "در حال گرفتن…" else "قسمت بعدی",
                             ) { goNextEpisode() }
+                            // فاصله اضافه: «قسمت بعدی» و «قسمت‌ها» روی هم نروند
+                            Spacer(Modifier.width(16.dp))
                             TvActionButton(
                                 Icons.Filled.VideoLibrary, "قسمت‌ها",
                             ) { openEpisodes() }
@@ -2207,13 +2209,13 @@ private fun TvActionButton(icon: ImageVector, label: String, onClick: () -> Unit
                 if (focused) Red else Color(0xFF2C2C33), RoundedCornerShape(50))
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, label, tint = Color.White, modifier = Modifier.size(26.dp))
-        Spacer(Modifier.width(9.dp))
+        Icon(icon, label, tint = Color.White, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(8.dp))
         Text(label, color = Color.White, fontFamily = Vazir,
-            fontWeight = FontWeight.Bold, fontSize = 17.sp,
+            fontWeight = FontWeight.Bold, fontSize = 16.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
