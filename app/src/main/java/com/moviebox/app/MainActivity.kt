@@ -853,7 +853,7 @@ fun ShareListQrDialog(kind: String, listTitle: String, onClose: () -> Unit) {
 @Composable
 fun PosterCard(
     movie: Movie, subtitle: String = "",
-    width: Dp = 124.dp, ribbon: Boolean = false,
+    width: Dp = 142.dp, ribbon: Boolean = false,
     progress: Float = -1f, badge: ImageVector? = null,
     focusRequester: FocusRequester? = null,
     onClick: () -> Unit,
@@ -901,8 +901,7 @@ fun PosterCard(
             ) {
                 Text(movie.title, color = Color.White, fontFamily = Vazir,
                     fontWeight = FontWeight.Bold, fontSize = 16.sp,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    lineHeight = 22.sp)
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val meta = listOf(
                     subtitle,
                     if (movie.year > 0) faDigits(movie.year) else "",
@@ -1227,9 +1226,9 @@ fun HomeScreen(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // حدود ۷ پوستر در هر ردیف دیده می‌شود (آخری نیمه‌کاره، نشانه اسکرول)
-        val posterW = ((maxWidth - ContentStart - ContentEnd - 72.dp) / 7.15f)
-            .coerceIn(104.dp, 172.dp)
+        // حدود ۶ پوستر در هر ردیف دیده می‌شود (آخری نیمه‌کاره، نشانه اسکرول)
+        val posterW = ((maxWidth - ContentStart - ContentEnd - 72.dp) / 6.15f)
+            .coerceIn(118.dp, 198.dp)
         val heroH = (maxHeight * 0.62f).coerceIn(360.dp, 460.dp)
 
         // ردیف‌ها به ترتیب گوشی: ادامه تماشا، لیست تماشا، هوش مصنوعی، ردیف‌های ثابت.
@@ -1602,9 +1601,9 @@ fun SeeAllScreen(
                 }
             }
         } else BoxWithConstraints(Modifier.fillMaxSize()) {
-            val cellW = ((maxWidth - 80.dp) / 6f).coerceIn(104.dp, 168.dp)
+            val cellW = ((maxWidth - 64.dp) / 5f).coerceIn(118.dp, 198.dp)
             LazyVerticalGrid(
-                columns = GridCells.Fixed(6), state = gridState,
+                columns = GridCells.Fixed(5), state = gridState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 36.dp, top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -2220,7 +2219,7 @@ private fun AdvancedSearchPanel(
 /** کارت نتیجه جستجو؛ همان کارت پوستر با عنوان داخل گرادیان. */
 @Composable
 fun SearchResultCard(movie: Movie, s: Float, onClick: () -> Unit) {
-    PosterCard(movie, width = (124f * s).dp) { onClick() }
+    PosterCard(movie, width = (142f * s).dp) { onClick() }
 }
 
 // ---------- کتابخانه تی‌وی: ۴ بخش، بدون دانلود ----------
@@ -2378,13 +2377,13 @@ fun LibraryScreen(
         }
 
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val cellW = ((maxWidth - 80.dp) / 6f).coerceIn(104.dp, 168.dp)
+            val cellW = ((maxWidth - 64.dp) / 5f).coerceIn(118.dp, 198.dp)
             when (section) {
                 0 -> if (watchlist.isEmpty()) LibraryEmpty(
                     Icons.Filled.Bookmark, "لیست تماشایت خالی است",
                     "روی روبان بالای صفحه هر فیلم و سریال بزن تا اینجا بیاید.")
                 else LazyVerticalGrid(
-                    columns = GridCells.Fixed(6),
+                    columns = GridCells.Fixed(5),
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -2402,7 +2401,7 @@ fun LibraryScreen(
                     Icons.Filled.Favorite, "هنوز علاقه‌مندی نداری",
                     "روی قلب بالای صفحه هر فیلم و سریال بزن تا اینجا بیاید.")
                 else LazyVerticalGrid(
-                    columns = GridCells.Fixed(6),
+                    columns = GridCells.Fixed(5),
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -2420,7 +2419,7 @@ fun LibraryScreen(
                     "روی زنگوله بالای صفحه هر فیلم و سریال بزن تا از قسمت " +
                         "جدید و کیفیت بهترش باخبر شوی و اینجا بیاید.")
                 else LazyVerticalGrid(
-                    columns = GridCells.Fixed(6),
+                    columns = GridCells.Fixed(5),
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -2444,7 +2443,7 @@ fun LibraryScreen(
                         "فیلم و سریال‌هایی که ببینی اینجا می‌آیند تا از " +
                             "همان‌جا ادامه بدهی.")
                     else LazyVerticalGrid(
-                        columns = GridCells.Fixed(6),
+                        columns = GridCells.Fixed(5),
                         modifier = Modifier.fillMaxSize(),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
