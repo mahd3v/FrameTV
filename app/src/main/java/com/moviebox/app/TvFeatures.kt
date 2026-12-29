@@ -19,13 +19,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -64,15 +69,44 @@ private fun Modifier.tvClickable(
     var focused by remember { mutableStateOf(false) }
     return this
         .graphicsLayer {
-            val scale = if (focused) 1.03f else 1f
+            val scale = if (focused) 1.02f else 1f
             scaleX = scale; scaleY = scale
         }
-        // کادر قرمز کم‌رنگ دور مورد انتخاب‌شده با ریموت (تقویم و بقیه)؛
-        // ضخامت ثابت است تا با فوکوس، چیدمان جابه‌جا نشود.
-        .border(3.dp,
-            if (focused) Red.copy(alpha = 0.65f) else Color.Transparent, shape)
         .onFocusChanged { focused = it.isFocused || it.hasFocus }
         .clickable { onClick() }
+        // کادر فوکوس روی خود محتوا کشیده می‌شود، نه با border در زنجیره:
+        // border قبلی زیر clip/background کارت می‌ماند و روی تلویزیون دیده
+        // نمی‌شد. این کادر ۴dp قرمز توپر + خط سفید داخلی است تا روی کارت
+        // تیره و روی قرص قرمز یادآوری هم واضح معلوم باشد فوکوس کجاست.
+        .drawWithContent {
+            drawContent()
+            if (focused) {
+                val radius = shape.topStart.toPx(size, this)
+                val corner = CornerRadius(radius, radius)
+                drawRoundRect(
+                    color = Red.copy(alpha = 0.10f),
+                    cornerRadius = corner,
+                )
+                val stroke = 4.dp.toPx()
+                drawRoundRect(
+                    color = Red,
+                    topLeft = Offset(stroke / 2, stroke / 2),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = corner,
+                    style = Stroke(width = stroke),
+                )
+                val inner = stroke + 2.dp.toPx()
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.85f),
+                    topLeft = Offset(inner, inner),
+                    size = Size(size.width - inner * 2, size.height - inner * 2),
+                    cornerRadius = CornerRadius(
+                        (radius - inner).coerceAtLeast(0f),
+                        (radius - inner).coerceAtLeast(0f)),
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+            }
+        }
 }
 
 /** پوستر تلویزیون با پشتیبان: اول کیفیت اصلی، بعد نسخه پشتیبان همان پوستر. */
