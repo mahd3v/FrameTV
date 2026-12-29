@@ -69,6 +69,101 @@ object Prefs {
     /** کلید اختیاری هوش مصنوعی (Groq) که خود کاربر در تنظیمات وارد می‌کند؛
      *  هیچ کلید هوش مصنوعی داخل اپ نیست و قابلیت‌های هوشمند بدون آن هم کار می‌کنند. */
     fun aiKey(c: Context): String = get(c, "ai_key").trim()
+    fun setAiKey(c: Context, v: String) = set(c, "ai_key", v.trim())
+    fun setDefaultQuality(c: Context, v: String) = set(c, "def_quality", v)
+    fun setDefaultSubtitle(c: Context, v: String) = set(c, "def_subtitle", v)
+    fun setWifiOnlyDownload(c: Context, on: Boolean) =
+        set(c, "wifi_only", if (on) "1" else "0")
+    fun setTorrentEnabled(c: Context, on: Boolean) =
+        set(c, "torrent_enabled", if (on) "1" else "0")
+    /** بعد از تماشای کامل، دانلود همان فیلم/قسمت خودکار حذف شود. */
+    fun autoDeleteWatched(c: Context) = get(c, "auto_delete_watched") == "1"
+    fun setAutoDeleteWatched(c: Context, on: Boolean) =
+        set(c, "auto_delete_watched", if (on) "1" else "0")
+    /** اعلان علاقه‌مندی‌ها؛ پیش‌فرض روشن است (فقط "0" یعنی خاموش). */
+    fun notifEnabled(c: Context) = get(c, "notif_fav") != "0"
+    fun setNotifEnabled(c: Context, on: Boolean) =
+        set(c, "notif_fav", if (on) "1" else "0")
+
+    // ---------- آنبوردینگ و سلیقه هوش مصنوعی ----------
+    fun onboardingDone(c: Context) = get(c, "onboarding_done") == "1"
+    fun aiEnabled(c: Context) = get(c, "ai_enabled") == "1"
+    // بخش‌های هوش مصنوعی (جست‌وجوی هوشمند + پیشنهادها) پیش‌فرض برداشته شده‌اند؛
+    // فقط با کلید تنظیمات و بعد از یک بار باز و بسته شدن برنامه فعال می‌شوند.
+    @Volatile private var aiVpnActiveCache: Boolean? = null
+    fun aiVpnPending(c: Context) = get(c, "ai_vpn_enabled") == "1"
+    fun setAiVpnPending(c: Context, enabled: Boolean) {
+        runCatching {
+            c.getSharedPreferences("moviebox", 0).edit()
+                .putString("ai_vpn_enabled", if (enabled) "1" else "0").commit()
+        }
+    }
+    /** وضعیت فعال در همین اجرای برنامه؛ تغییر کلید تا اجرای بعدی اعمال نمی‌شود. */
+    fun aiFeaturesActive(c: Context): Boolean {
+        aiVpnActiveCache?.let { return it }
+        val v = aiVpnPending(c)
+        aiVpnActiveCache = v
+        return v
+    }
+    private fun csv(c: Context, k: String) =
+        get(c, k).split(",").map { it.trim() }.filter { it.isNotBlank() }
+    fun taste(c: Context) = TasteProfile(
+        genres = csv(c, "taste_genres"), types = csv(c, "taste_types"),
+        languages = csv(c, "taste_languages"), moods = csv(c, "taste_moods"),
+        freshness = get(c, "taste_freshness"))
+    /**
+     * پرسشنامه سلیقه در شروع برنامه فقط وقتی لازم است می‌آید:
+     * نصب تازه، یا کاربر قدیمی که هوش مصنوعی‌اش خاموش/سلیقه‌اش خالی است و
+     * هنوز نسخه چندصفحه‌ای پرسشنامه را ندیده. اگر سلیقه دارد و هوش مصنوعی
+     * روشن است، هر بار تکرار نمی‌شود و ویرایش از تنظیمات انجام می‌شود.
+     */
+    fun shouldShowTasteQuestionnaire(c: Context): Boolean {
+        if (!aiFeaturesActive(c)) return false
+        if (aiEnabled(c) && !taste(c).isEmpty) return false
+        if (get(c, "taste_questionnaire_v2_done") == "1") return false
+        return true
+    }
+
+    private fun putTaste(editor: android.content.SharedPreferences.Editor,
+                         t: TasteProfile) {
+        editor.putString("taste_genres", t.genres.joinToString(","))
+            .putString("taste_types", t.types.joinToString(","))
+            .putString("taste_languages", t.languages.joinToString(","))
+            .putString("taste_moods", t.moods.joinToString(","))
+            .putString("taste_freshness", t.freshness)
+    }
+
+    /** ذخیره قطعی سلیقه؛ انتخاب‌ها با بسته‌شدن برنامه از دست نمی‌روند. */
+    fun saveTaste(c: Context, t: TasteProfile) {
+        runCatching {
+            val editor = c.getSharedPreferences("moviebox", 0).edit()
+            putTaste(editor, t)
+            editor.commit()
+        }
+    }
+
+    fun setAiEnabled(c: Context, enabled: Boolean) {
+        runCatching {
+            c.getSharedPreferences("moviebox", 0).edit()
+                .putString("ai_enabled", if (enabled) "1" else "0").commit()
+        }
+    }
+
+    /**
+     * پایان پرسشنامه را یکجا و قطعی ذخیره می‌کند. در ردکردن، سلیقه و
+     * وضعیت قبلی هوش مصنوعی دست نمی‌خورند؛ فقط دیده‌شدن پرسشنامه ثبت می‌شود.
+     */
+    fun completeTasteQuestionnaire(c: Context, aiOn: Boolean?,
+                                   t: TasteProfile? = null) {
+        runCatching {
+            val editor = c.getSharedPreferences("moviebox", 0).edit()
+                .putString("onboarding_done", "1")
+                .putString("taste_questionnaire_v2_done", "1")
+            if (aiOn != null) editor.putString("ai_enabled", if (aiOn) "1" else "0")
+            if (t != null) putTaste(editor, t)
+            editor.commit()
+        }
+    }
 
     fun onWifi(c: Context): Boolean = runCatching {
         val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -161,15 +256,83 @@ object Api {
      *  دایره حرف اول اسم بیاید. اگر خطی نبود خالی برمی‌گردد. */
     fun parseCastFromDescription(raw: String): List<CastMember> {
         val text = raw.replace("\r\n", "\n").replace("\r", "\n")
-        val line = text.lineSequence().map { it.trim() }.firstOrNull {
-            Regex("^(ستارگان|بازیگران|هنرپیشگان)\\s*[:：]").containsMatchIn(it)
-        } ?: return emptyList()
-        val namesPart = line.substringAfter(':').substringAfter('：').trim()
+        // بعضی توضیح‌ها برچسب بازیگران را وسط همان خط کارگردان می‌آورند
+        // («کارگردان: X ستارگان: A، B»)؛ جستجو فقط ابتدای خط آن‌ها را گم می‌کرد.
+        val label = Regex(
+            "(?i)(?:^|\\s)(ستارگان|بازیگران|هنرپیشگان|بازیگر|cast|stars|starring)\\s*[:：]")
+        val namesPart = text.lineSequence().map { it.trim() }
+            .firstNotNullOfOrNull { line ->
+                label.find(line)?.let { line.substring(it.range.last + 1).trim() }
+            } ?: return emptyList()
         return namesPart.split(Regex("[,،;؛|/]"))
             .map { it.trim().trim('.', ' ').replace(Regex("\\s+"), " ") }
             .filter { it.length in 2..60 && it.any { c -> c.isLetter() } }
             .distinct().take(12)
             .map { CastMember(it, "") }
+    }
+
+    /**
+     * بازیگران عنوان کاتالوگ از دامنه فریم: تطبیق دقیق اسم/سال/نوع و
+     * اسم انگلیسی + عکس. این مسیر فقط بازیگران است، نه جستجو یا پیشنهاد
+     * هوش مصنوعی؛ اگر تطبیق قطعی نباشد خالی می‌ماند تا اسم اشتباه نیاید.
+     */
+    fun castViaFrame(key: String, movie: Movie): List<CastMember> {
+        if (key.isBlank()) return emptyList()
+        fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
+        val tmdbId = movie.id.removePrefix("tmdb").takeIf {
+            movie.id.startsWith("tmdb") && it.isNotBlank() && it.all(Char::isDigit)
+        }.orEmpty()
+        val url = "https://frameapp.cv/api/cast?id=${enc(tmdbId)}" +
+            "&imdb=${enc(movie.imdb)}&title=${enc(movie.title)}" +
+            "&originalTitle=${enc(movie.originalTitle)}" +
+            "&englishTitle=${enc(movie.englishTitle)}&year=${movie.year}" +
+            "&isTv=${if (movie.isTv) 1 else 0}"
+        val body = get(url, mapOf("x-frame-tmdb-key" to key),
+            callTimeoutSec = 20) ?: return emptyList()
+        val arr = runCatching { JSONObject(body).optJSONArray("cast") }
+            .getOrNull() ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val item = arr.optJSONObject(i) ?: return@mapNotNull null
+            val name = item.optString("name").trim()
+            if (name.isBlank()) null
+            else CastMember(name, item.optString("photo").trim())
+        }.distinctBy { it.name.lowercase() }.take(12)
+    }
+
+    /**
+     * جدول باکس‌آفیس از دامنه فریم تا روی اینترنت ایران بدون VPN بیاید؛
+     * tab یکی از today/week/month/all-time است. پاسخ خام JSON برمی‌گردد
+     * (ok/tab/rows/chartDate/periodLabel/...) تا لایه UI تلویزیون با
+     * BoxOfficeRow/BoxOfficeChart خودش آن را بخواند؛ نامعتبر یعنی null.
+     */
+    fun boxOfficeViaFrame(key: String, tab: String): JSONObject? {
+        if (tab !in setOf("today", "week", "month", "all-time")) return null
+        val headers = if (key.isBlank()) emptyMap()
+            else mapOf("x-frame-tmdb-key" to key)
+        val body = get("https://frameapp.cv/api/box-office?tab=$tab",
+            headers, callTimeoutSec = 25) ?: return null
+        val payload = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        if (!payload.optBoolean("ok") || payload.optString("tab") != tab) return null
+        val rows = payload.optJSONArray("rows") ?: return null
+        if (rows.length() == 0) return null
+        if (payload.optString("chartDate").isBlank()) return null
+        return payload
+    }
+
+    /** پوستر/بک‌دراپ باکس‌آفیس همیشه از دامنه فریم و با اندازه کامل می‌آید. */
+    fun boxOfficeImageViaFrame(raw: String, size: String): String {
+        val value = raw.trim()
+        if (value.isBlank()) return ""
+        if (value.startsWith("https://frameapp.cv/api/box-office-image/")) {
+            return value.replace(
+                Regex("/api/box-office-image/(w185|w500|w780|w1280)/"),
+                "/api/box-office-image/$size/")
+        }
+        val match = Regex(
+            "image\\.tmdb\\.org/t/p/(?:w185|w500|w780|w1280|original)/" +
+                "([A-Za-z0-9._-]+\\.(?:jpg|jpeg|png|webp))",
+            RegexOption.IGNORE_CASE).find(value) ?: return value
+        return "https://frameapp.cv/api/box-office-image/$size/${match.groupValues[1]}"
     }
 
     fun magnet(hash: String, name: String): String {
@@ -279,6 +442,7 @@ object Api {
                 quality = t.optString("quality"), size = t.optString("size"),
                 seeds = t.optInt("seeds"), peers = t.optInt("peers"),
                 magnet = magnet(hash, m.optString("title_long")), provider = "YTS",
+                encode = encodeLabel(t.optString("type")),
             )
         }
         val genres = mutableListOf<String>()
@@ -525,6 +689,7 @@ object Api {
                 seeds = t.optString("seeders").toIntOrNull() ?: 0,
                 peers = t.optString("leechers").toIntOrNull() ?: 0,
                 magnet = magnet(hash, name), provider = "Apibay",
+                encode = encodeLabel(name),
             )
         }
         return out.sortedByDescending { it.seeds }.take(25)
@@ -954,8 +1119,45 @@ object Api {
                 Episode(season, e.optInt("episode_number"), e.optString("name"),
                     e.optString("overview"),
                     e.optString("still_path").let { if (it.isBlank()) "" else "https://image.tmdb.org/t/p/w500$it" },
-                    e.finiteDouble("vote_average"))
+                    e.finiteDouble("vote_average"),
+                    runtimeMin = e.optInt("runtime").takeIf { it in 1..600 } ?: 0)
             }
+        }
+    }
+
+    /**
+     * مدت دقیق قسمت‌ها از دامنه فریم؛ برای حالت بدون VPN و عنوان‌های کاتالوگ
+     * دوم. اگر تطبیق سریال قطعی نباشد یا مدت قسمتی ثبت نشده باشد، صفر می‌ماند
+     * تا UI هیچ عدد ساختگی نشان ندهد.
+     */
+    fun episodeRuntimesViaFrame(key: String, show: Movie, season: Int,
+                                 episodes: List<Episode>): List<Episode> {
+        if (key.isBlank() || episodes.isEmpty()) return episodes
+        if (episodes.all { it.runtimeMin > 0 }) return episodes
+        fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
+        val url = "https://frameapp.cv/api/episode-runtimes?season=$season" +
+            "&title=${enc(show.title)}&originalTitle=${enc(show.originalTitle)}" +
+            "&englishTitle=${enc(show.englishTitle)}&imdb=${enc(show.imdb)}" +
+            "&year=${show.year}"
+        val body = get(url, mapOf("x-frame-tmdb-key" to key), callTimeoutSec = 20) ?: return episodes
+        val arr = runCatching { JSONObject(body).optJSONArray("episodes") }
+            .getOrNull() ?: return episodes
+        val byNumber = (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let { e ->
+                val number = e.optInt("number")
+                val runtime = e.optInt("runtimeMin").takeIf { it in 1..600 } ?: 0
+                if (number > 0) number to Triple(runtime, e.optString("name"),
+                    e.finiteDouble("rating")) else null
+            }
+        }.toMap()
+        if (byNumber.isEmpty()) return episodes
+        return episodes.map { ep ->
+            val found = byNumber[ep.number] ?: return@map ep
+            ep.copy(
+                runtimeMin = if (ep.runtimeMin > 0) ep.runtimeMin else found.first,
+                name = ep.name.ifBlank { found.second },
+                rating = if (ep.rating > 0) ep.rating else found.third,
+            )
         }
     }
     /** پیشنهادها و مشابه‌های TMDB برای یک عنوان (جستجوی هوشمند و ردیف پیشنهاد) */
@@ -1057,7 +1259,8 @@ object Api {
         return Episode(season, e.optInt("episode_number"), e.optString("name"),
             e.optString("overview"),
             e.optString("still_path").let { if (it.isBlank()) "" else "https://image.tmdb.org/t/p/w500$it" },
-            e.finiteDouble("vote_average"))
+            e.finiteDouble("vote_average"),
+            runtimeMin = e.optInt("runtime").takeIf { it in 1..600 } ?: 0)
     }
 
     /**
@@ -1230,7 +1433,8 @@ object Api {
                 val quality = qualityFrom(name) ?: "SD"
                 out += Source(name, quality, humanSize(t.optLong("size_bytes")),
                     t.optInt("seeds"), t.optInt("peers"),
-                    magnetUrl.ifBlank { magnet(hash, name) }, "EZTV")
+                    magnetUrl.ifBlank { magnet(hash, name) }, "EZTV",
+                    encode = encodeLabel(name))
             }
             if (out.isNotEmpty()) break
         }
@@ -1266,39 +1470,7 @@ object Api {
         return null
     }
 
-    /** عدد کیفیت منبع (۷۲۰/۱۰۸۰/۲۱۶۰…)؛ نامعلوم یعنی صفر، بدون حدس. */
-    fun qualityNumber(src: Source): Int =
-        qualityFrom(src.quality, src.name, src.url)
-            ?.removeSuffix("p")?.toIntOrNull() ?: 0
-
-    /** حجم متنی منبع به بایت؛ نامعلوم یعنی صفر. */
-    fun parseSizeBytes(size: String): Long =
-        sizeBytes(size).takeIf { it != Long.MAX_VALUE } ?: 0L
-
-    private val warningEncodes = setOf(
-        "HD Camera", "CAM", "HDTS", "TS", "HDTC", "TC", "SCR",
-        "WORKPRINT", "R5", "PreDVD", "WEBCap")
-
-    fun isWarningEncode(src: Source): Boolean {
-        val label = src.encodeLabel
-        return label in warningEncodes ||
-            Regex("""^V[2-9]$""").matches(label) ||
-            warningEncodes.any { Regex("""^${Regex.escape(it)} V[2-9]$""").matches(label) }
-    }
-
-    /**
-     * برچسب ذخیره‌شده در کش قدیمی نباید نسخه پرده‌ای تازه (V2 تا V9) را پنهان کند؛
-     * اگر نام/لینک فعلی V6 دارد و کش فقط HDTC است، نتیجه «HDTC V6» می‌شود.
-     */
-    fun mergeEncodeLabel(stored: String, vararg texts: String): String {
-        val fresh = encodeLabel(*texts)
-        if (stored.isBlank()) return fresh
-        if (fresh.isBlank()) return stored
-        val cam = Regex("""(?<![A-Za-z0-9])(V[2-9])(?![A-Za-z0-9])""")
-            .find(fresh)?.groupValues?.get(1) ?: return stored
-        if (stored.contains(cam)) return stored
-        return if (stored in warningEncodes) "$stored $cam" else fresh
-    }
+    fun isWarningEncode(src: Source): Boolean = isWarningEncodeLabel(src.encodeLabel)
 
     /** کیفیت خوب یعنی حداقل کیفیت خواسته‌شده و بدون نسخه دوربینی/TS/TC/SCR. */
     fun isGoodQuality(src: Source, minQuality: Int): Boolean =
@@ -1330,6 +1502,40 @@ object Api {
      * فقط وقتی هیچ نشانه منبعی در نام نیست. مرز واژه در همه الگوها هست تا نام‌های
      * گمراه‌کننده مثل Website یا Campfire برچسب اشتباه نگیرند.
      */
+    /** عدد کیفیت منبع (۷۲۰/۱۰۸۰/۲۱۶۰…)؛ نامعلوم یعنی صفر، بدون حدس. */
+    fun qualityNumber(src: Source): Int =
+        qualityFrom(src.quality, src.name, src.url)
+            ?.removeSuffix("p")?.toIntOrNull() ?: 0
+
+    /** حجم متنی منبع به بایت؛ نامعلوم یعنی صفر. */
+    fun parseSizeBytes(size: String): Long =
+        sizeBytes(size).takeIf { it != Long.MAX_VALUE } ?: 0L
+
+    private val warningEncodes = setOf(
+        "HD Camera", "CAM", "HDTS", "TS", "HDTC", "TC", "SCR",
+        "WORKPRINT", "R5", "PreDVD", "WEBCap")
+
+    fun isWarningEncodeLabel(label: String): Boolean =
+        label in warningEncodes ||
+            Regex("""^V[2-9]$""").matches(label) ||
+            warningEncodes.any {
+                Regex("""^${Regex.escape(it)} V[2-9]$""").matches(label)
+            }
+
+    /**
+     * برچسب ذخیره‌شده در کش قدیمی نباید نسخه پرده‌ای تازه (V2 تا V9) را پنهان کند؛
+     * اگر نام/لینک فعلی V6 دارد و کش فقط HDTC است، نتیجه «HDTC V6» می‌شود.
+     */
+    fun mergeEncodeLabel(stored: String, vararg texts: String): String {
+        val fresh = encodeLabel(*texts)
+        if (stored.isBlank()) return fresh
+        if (fresh.isBlank()) return stored
+        val cam = Regex("""(?<![A-Za-z0-9])(V[2-9])(?![A-Za-z0-9])""")
+            .find(fresh)?.groupValues?.get(1) ?: return stored
+        if (stored.contains(cam)) return stored
+        return if (stored in warningEncodes) "$stored $cam" else fresh
+    }
+
     fun encodeLabel(vararg texts: String): String {
         val patterns = listOf(
             // هشدار: ضبط از پرده/سینما و نسخه‌های پیش‌نمایش
@@ -1600,7 +1806,8 @@ object Api {
     }
 
     // ---------- به‌روزرسانی از گیت‌هاب ----------
-    data class Release(val version: String, val url: String, val size: Long, val assetName: String)
+    data class Release(val version: String, val url: String, val size: Long, val assetName: String,
+                       val notes: String = "")
 
     /** نرمال‌سازی تگ: v2.2 / V2.2 / v.2.2 / 2.2.0 -> 2.2 */
     fun normalizeVersion(tag: String): String =
@@ -1622,7 +1829,70 @@ object Api {
         return 0
     }
 
+    /**
+     * لاگ کوتاه تغییرات از متن ریلیز گیت‌هاب برای پاپ‌آپ آپدیت:
+     * مارک‌داون تمیز می‌شود و فقط چند خط اول می‌ماند تا پاپ‌آپ شلوغ نشود.
+     * هر نسخه‌ای که ریلیزش متن داشته باشد، خودکار همین‌جا نشان داده می‌شود.
+     */
+    fun cleanReleaseNotes(raw: String): String =
+        raw.lineSequence()
+            .map { line ->
+                line.trim()
+                    .replace(Regex("""^#{1,6}\s*"""), "")
+                    .replace(Regex("""^[-*•]\s*"""), "")
+                    .replace(Regex("""\[([^]]+)]\([^)]*\)"""), "$1")
+                    .replace("**", "").replace("__", "").replace("`", "")
+                    .trim()
+            }
+            .filter { it.isNotBlank() }
+            .take(6)
+            .joinToString("\n")
+            .take(600)
+
+    /** آخرین ریلیز پیش‌نمایش (بتا) ریپو؛ برای بتای تلویزیون. */
+    fun latestBetaRelease(repo: String): Release? {
+        val s = get("https://api.github.com/repos/$repo/releases?per_page=20&ts=${System.currentTimeMillis()}",
+            mapOf("Cache-Control" to "no-cache", "Pragma" to "no-cache",
+                  "Accept" to "application/vnd.github+json")) ?: return null
+        val arr = runCatching { JSONArray(s) }.getOrNull() ?: return null
+        for (i in 0 until arr.length()) {
+            val j = arr.optJSONObject(i) ?: continue
+            if (!j.optBoolean("prerelease")) continue
+            val tag = normalizeVersion(j.optString("tag_name"))
+            val assets = j.optJSONArray("assets") ?: continue
+            for (k in 0 until assets.length()) {
+                val asset = assets.optJSONObject(k) ?: continue
+                val name = asset.optString("name")
+                if (!name.endsWith(".apk", true)) continue
+                if (asset.optString("state") != "uploaded") continue
+                val url = asset.optString("browser_download_url")
+                if (!url.startsWith("https://")) continue
+                return Release(tag, url, asset.optLong("size"), name,
+                    cleanReleaseNotes(j.optString("body")))
+            }
+        }
+        return null
+    }
+
     fun latestRelease(repo: String): Release? {
+        // اول دامنه خود فریم: بررسی و دانلود آپدیت بدون VPN هم کار کند.
+        // گیت‌هاب مستقیم فقط مسیر پشتیبان است، چون روی اینترنت ایران باز نمی‌شود.
+        if (repo == "mahd3v/Frame") {
+            val body = get("https://frameapp.cv/api/update?ts=${System.currentTimeMillis()}",
+                mapOf("Cache-Control" to "no-cache", "Pragma" to "no-cache",
+                      "Accept" to "application/json"), callTimeoutSec = 20)
+            val j = body?.let { runCatching { JSONObject(it) }.getOrNull() }
+            if (j?.optBoolean("ok") == true) {
+                val version = normalizeVersion(j.optString("version"))
+                val url = j.optString("apkUrl")
+                val assetName = j.optString("assetName")
+                if (version != "0" && url.startsWith("https://frameapp.cv/api/update") &&
+                    assetName.endsWith(".apk", true)) {
+                    return Release(version, url, j.optLong("size"), assetName,
+                        cleanReleaseNotes(j.optString("notes")))
+                }
+            }
+        }
         // بدون کش: پاسخ قدیمی گیت‌هاب/پروکسی نباید نسخه قبلی را برگرداند
         val s = get("https://api.github.com/repos/$repo/releases/latest?ts=${System.currentTimeMillis()}",
             mapOf("Cache-Control" to "no-cache", "Pragma" to "no-cache",
@@ -1637,7 +1907,8 @@ object Api {
             if (!name.endsWith(".apk", true)) continue
             if (a.optString("state") != "uploaded") continue
             if (!a.optString("browser_download_url").startsWith("https://")) continue
-            val rel = Release(tag, a.optString("browser_download_url"), a.optLong("size"), name)
+            val rel = Release(tag, a.optString("browser_download_url"), a.optLong("size"), name,
+                cleanReleaseNotes(j.optString("body")))
             // Frame-vX.Y.apk بر بقیه مقدم است؛ بین هم‌نوع‌ها بزرگ‌ترین فایل
             if (best == null || (name.startsWith("Frame-", true) && !best!!.assetName.startsWith("Frame-", true)) ||
                 (name.startsWith("Frame-", true) == best!!.assetName.startsWith("Frame-", true) && rel.size > best!!.size)) best = rel

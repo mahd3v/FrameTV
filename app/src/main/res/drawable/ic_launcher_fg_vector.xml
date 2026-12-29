@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Logo sized/centred to match the selected rounded-corner preview
+         within the adaptive-icon visible area (18..90). -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M42.1,40.1 L65.4,40.1 L65.4,47.3 L49.2,47.3 L49.2,67.9 L42.1,67.9 Z" />
+    <path android:fillColor="#ED1C24"
+        android:pathData="M52,53.5 L52,67 L66.3,60.3 Z" />
+</vector>

@@ -58,23 +58,18 @@ object SharedLists {
         }
 
     fun favoritesItems(c: Context): JSONArray = JSONArray().apply {
-        Library.favorites(c).forEach { put(itemJson(it)) }
+        // علاقه‌مندی اشتراکی همان قلب است، نه لیست تماشا.
+        Library.heartFavorites(c).forEach { put(itemJson(it)) }
     }
 
     fun watchItems(c: Context): JSONArray = JSONArray().apply {
-        Library.continueList(c)
-            .distinctBy { it.movie.id to it.movie.isTv }
-            .forEach { e ->
-                val progress = if (e.durationMs > 0)
-                    (e.positionMs.toFloat() / e.durationMs).coerceIn(0f, 1f) else 0f
-                put(itemJson(e.movie, e.epLabel, progress))
-            }
+        // لیست تماشا همان فهرست روبان است، نه مشاهده‌ها/ادامه تماشا.
+        Library.watchlist(c).forEach { put(itemJson(it)) }
     }
 
     fun itemCount(c: Context, kind: String): Int =
-        if (kind == KIND_WATCH)
-            Library.continueList(c).distinctBy { it.movie.id to it.movie.isTv }.size
-        else Library.favorites(c).size
+        if (kind == KIND_WATCH) Library.watchlist(c).size
+        else Library.heartFavorites(c).size
 
     private fun post(payload: JSONObject): JSONObject {
         val request = Request.Builder().url(ENDPOINT)

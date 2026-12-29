@@ -47,9 +47,10 @@ import java.time.ZoneId
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-private val FeatureCard = Color(0xFF17171B)
+// تم یکدست تلویزیون: مشکی/قرمز/سفید، کارت و پنل #141414، بدون زرد و سبز
+private val FeatureCard = Color(0xFF141414)
 private val FeatureBorder = Color(0xFF2C2C33)
-private val FeatureMuted = Color(0xFFB8B8BE)
+private val FeatureMuted = Color(0xFFB3B3B3)
 
 /**
  * کلیک ریموت برای صفحه‌های تازه تلویزیون: فوکوس همیشه با حاشیه قرمز
@@ -63,7 +64,7 @@ private fun Modifier.tvClickable(
     var focused by remember { mutableStateOf(false) }
     return this
         .graphicsLayer {
-            val scale = if (focused) 1.025f else 1f
+            val scale = if (focused) 1.03f else 1f
             scaleX = scale; scaleY = scale
         }
         .border(if (focused) 3.dp else 0.dp,
@@ -99,7 +100,7 @@ private fun TvFeaturePoster(
             fallbackLetter = fallbackText.ifBlank { "F" })
     } else {
         Box(modifier.background(Brush.verticalGradient(
-            listOf(Color(0xFF3A0A0E), Color(0xFF141418)))),
+            listOf(Color(0xFF3A0A0E), Color(0xFF141414)))),
             contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Filled.Movie, null, tint = Red,
@@ -118,12 +119,14 @@ private val featureHttp = OkHttpClient.Builder()
     .callTimeout(30, TimeUnit.SECONDS)
     .build()
 
-private fun featureGet(url: String, accept: String = "application/json"): String? = try {
-    val req = Request.Builder().url(url)
+private fun featureGet(url: String, accept: String = "application/json",
+                       headers: Map<String, String> = emptyMap()): String? = try {
+    val builder = Request.Builder().url(url)
         .header("User-Agent", "FrameTVBeta/3.0 Android")
         .header("Accept", accept)
         .header("Cache-Control", "no-cache")
-        .build()
+    headers.forEach { (k, v) -> builder.header(k, v) }
+    val req = builder.build()
     featureHttp.newCall(req).execute().use { r ->
         if (r.isSuccessful) r.body?.string()?.takeIf { it.isNotBlank() } else null
     }
@@ -196,7 +199,7 @@ private fun FeatureHeader(title: String, subtitle: String,
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f)) {
             Text(title, color = Color.White, fontFamily = Vazir,
-                fontWeight = FontWeight.Bold, fontSize = 38.sp)
+                fontWeight = FontWeight.Bold, fontSize = 46.sp)
             Text(subtitle, color = FeatureMuted, fontFamily = Vazir,
                 fontSize = 18.sp, modifier = Modifier.padding(top = 2.dp))
         }
@@ -205,16 +208,16 @@ private fun FeatureHeader(title: String, subtitle: String,
                 fontWeight = FontWeight.Bold, fontSize = 26.sp)
             if (actionLabel != null && onAction != null) {
                 Spacer(Modifier.height(8.dp))
+                // قرص قرمز بالا-چپ صفحه (سمت پایان در چیدمان راست‌به‌چپ)
                 Row(
                     Modifier.clip(RoundedCornerShape(50))
-                        .background(Color(0xFF26262C))
-                        .border(1.dp, FeatureBorder, RoundedCornerShape(50))
-                        .tvClickable { onAction() }
-                        .padding(horizontal = 20.dp, vertical = 11.dp),
+                        .background(Red)
+                        .tvClickable(RoundedCornerShape(50)) { onAction() }
+                        .padding(horizontal = 22.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(if (actionLabel?.contains("تقویم") == true) Icons.Filled.CalendarMonth else Icons.Filled.BarChart, null, tint = Color(0xFFFFC46B),
-                        modifier = Modifier.size(17.dp))
+                    Icon(if (actionLabel?.contains("تقویم") == true) Icons.Filled.CalendarMonth else Icons.Filled.BarChart, null, tint = Color.White,
+                        modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(actionLabel, color = Color.White, fontFamily = Vazir,
                         fontWeight = FontWeight.Bold, fontSize = 17.sp)
@@ -228,8 +231,8 @@ private fun FeatureHeader(title: String, subtitle: String,
 private fun FeatureStateBox(text: String, retryLabel: String? = null,
                             onRetry: (() -> Unit)? = null) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-            .background(FeatureCard).border(1.dp, FeatureBorder, RoundedCornerShape(18.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+            .background(FeatureCard).border(1.dp, FeatureBorder, RoundedCornerShape(24.dp))
             .padding(22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -239,7 +242,7 @@ private fun FeatureStateBox(text: String, retryLabel: String? = null,
             Spacer(Modifier.height(14.dp))
             Row(
                 Modifier.clip(RoundedCornerShape(50)).background(Red)
-                    .tvClickable { onRetry() }
+                    .tvClickable(RoundedCornerShape(50)) { onRetry() }
                     .padding(horizontal = 34.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -923,28 +926,31 @@ fun TvCalendarScreen(openDetail: (Movie, Int, Int) -> Unit,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            FeatureHeader("تقویم پخش", "برنامه روزانه سریال‌های دنیا",
+            val (jalaliYear, jalaliMonth, _) = gregorianToJalali(state.selected)
+            FeatureHeader("تقویم پخش",
+                "${jalaliMonths[jalaliMonth - 1]} ${faNum(jalaliYear)}" +
+                    " • برنامه روزانه سریال‌های دنیا",
                 "باکس‌آفیس") { openBoxOffice() }
-            Spacer(Modifier.height(12.dp))
-            // طرح ۱ تأییدشده: نوار شیشه‌ای یکپارچه، هفت سگمنت هم‌عرض و
-            // فقط روز انتخابی با قرص قرمز داخلی؛ بدون کارت جدا برای هر روز.
+            Spacer(Modifier.height(14.dp))
+            // هفت کارت جدا برای هفت روز هفته؛ روز انتخابی تمام‌قرمز است.
             Row(
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(Color(0xFF17171C).copy(alpha = 0.94f))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f),
-                        RoundedCornerShape(28.dp))
-                    .padding(horizontal = 6.dp, vertical = 7.dp),
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 weekDays.forEachIndexed { i, day ->
                     val isSelected = day == state.selected
                     Column(
-                        Modifier.weight(1f).height(84.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(if (isSelected) Red else Color.Transparent)
-                            .tvClickable { state.selected = day }
-                            .padding(horizontal = 1.dp, vertical = 8.dp),
+                        Modifier.weight(1f).height(98.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (isSelected) Red else FeatureCard)
+                            .border(1.dp,
+                                if (isSelected) Red else FeatureBorder,
+                                RoundedCornerShape(20.dp))
+                            .tvClickable(RoundedCornerShape(20.dp)) {
+                                state.selected = day
+                            }
+                            .padding(horizontal = 2.dp, vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -953,13 +959,18 @@ fun TvCalendarScreen(openDetail: (Movie, Int, Int) -> Unit,
                             fontFamily = Vazir,
                             fontWeight = if (isSelected) FontWeight.Bold
                                 else FontWeight.Normal,
-                            fontSize = 15.sp, maxLines = 1, softWrap = false,
+                            fontSize = 16.sp, maxLines = 1, softWrap = false,
                             textAlign = TextAlign.Center)
                         Spacer(Modifier.height(5.dp))
                         Text(faNum(gregorianToJalali(day).third),
                             color = Color.White, fontFamily = Vazir,
-                            fontWeight = FontWeight.Bold, fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold, fontSize = 30.sp,
                             maxLines = 1, softWrap = false,
+                            textAlign = TextAlign.Center)
+                        if (day == today) Text("امروز",
+                            color = if (isSelected) Color.White else Red,
+                            fontFamily = Vazir, fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp, maxLines = 1, softWrap = false,
                             textAlign = TextAlign.Center)
                     }
                 }
@@ -973,10 +984,12 @@ fun TvCalendarScreen(openDetail: (Movie, Int, Int) -> Unit,
                     val isSelected = cat == state.category
                     Box(
                         Modifier.weight(1f).clip(RoundedCornerShape(50))
-                            .background(if (isSelected) Red else Color(0xFF26262C))
+                            .background(if (isSelected) Red else FeatureCard)
                             .border(1.dp, if (isSelected) Red else FeatureBorder,
                                 RoundedCornerShape(50))
-                            .tvClickable { state.category = cat }
+                            .tvClickable(RoundedCornerShape(50)) {
+                                state.category = cat
+                            }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
                         Text(cat.label, color = Color.White, fontFamily = Vazir,
@@ -1010,11 +1023,11 @@ fun TvCalendarScreen(openDetail: (Movie, Int, Int) -> Unit,
             state.notice?.let { notice ->
                 Spacer(Modifier.height(12.dp))
                 Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF2A2118))
-                        .border(1.dp, Color(0xFF6B4A1F), RoundedCornerShape(14.dp))
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(FeatureCard)
+                        .border(1.dp, FeatureBorder, RoundedCornerShape(16.dp))
                         .padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(notice, color = Color(0xFFFFC46B), fontFamily = Vazir,
+                    Text(notice, color = FeatureMuted, fontFamily = Vazir,
                         fontSize = 17.sp, lineHeight = 28.sp)
                 }
             }
@@ -1032,97 +1045,127 @@ fun TvCalendarScreen(openDetail: (Movie, Int, Int) -> Unit,
                 }
             }
         }
-        items(filtered.chunked(2), key = { row -> row.joinToString("|") { it.key } }) { row ->
-          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-           row.forEach { entry ->
-            Box(Modifier.weight(1f)) {
+        // ردیف‌های پهن تک‌ستونه: ساعت بیرون کارت سمت راست،
+        // بندانگشتی ۱۶:۹ و قرص قرمز یادآوری.
+        items(filtered, key = { it.key }) { entry ->
             val title = entry.movie?.title?.ifBlank { entry.originalTitle }
                 ?: entry.originalTitle
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                    .background(FeatureCard)
-                    .border(1.dp, FeatureBorder, RoundedCornerShape(20.dp))
-                    .tvClickable { resolve(entry, smart = false) }
-                    .padding(12.dp),
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                TvFeaturePoster(entry.movie?.poster?.ifBlank { entry.poster }
-                    ?: entry.poster,
-                    Modifier.width(92.dp).height(138.dp)
-                        .clip(RoundedCornerShape(14.dp)),
-                    entry.originalTitle.take(1),
-                    fallbackUrl = entry.poster.ifBlank { entry.posterFallback },
-                    secondFallbackUrl = entry.posterFallback)
-                Spacer(Modifier.width(13.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(title, color = Color.White, fontFamily = Vazir,
-                        fontWeight = FontWeight.Bold, fontSize = 21.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (title != entry.originalTitle) {
-                        Text(entry.originalTitle, color = FeatureMuted,
-                            fontFamily = Vazir, fontSize = 17.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
+                // ساعت بیرون از کارت، سمت راست ردیف
+                Column(
+                    Modifier.width(96.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(Icons.Filled.Schedule, null,
+                        tint = if (entry.isLive) Red else FeatureMuted,
+                        modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (entry.hasExactTime) faTime(entry.airMs) else "—",
+                        color = Color.White, fontFamily = Vazir,
+                        fontWeight = FontWeight.Bold, fontSize = 24.sp,
+                        maxLines = 1, softWrap = false,
+                        textAlign = TextAlign.Center)
+                    Text(
+                        when {
+                            entry.isLive -> "زنده"
+                            entry.hasExactTime && entry.runtimeMin > 0 ->
+                                "${faNum(entry.runtimeMin)} دقیقه"
+                            entry.hasExactTime -> "به وقت تهران"
+                            else -> "زمان نامشخص"
+                        },
+                        color = if (entry.isLive) Red else FeatureMuted,
+                        fontFamily = Vazir, fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp, maxLines = 1, softWrap = false,
+                        textAlign = TextAlign.Center)
+                }
+                Row(
+                    Modifier.weight(1f).clip(RoundedCornerShape(24.dp))
+                        .background(FeatureCard)
+                        .border(1.dp, FeatureBorder, RoundedCornerShape(24.dp))
+                        .tvClickable(RoundedCornerShape(24.dp)) {
+                            resolve(entry, smart = false)
+                        }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // بندانگشتی ۱۶:۹ (بک‌دراپ، وگرنه پوستر برش‌خورده)
+                    TvFeaturePoster(
+                        entry.movie?.backdrop?.ifBlank { entry.movie.poster }
+                            ?: entry.poster,
+                        Modifier.width(256.dp).height(144.dp)
+                            .clip(RoundedCornerShape(16.dp)),
+                        entry.originalTitle.take(1),
+                        fallbackUrl = entry.movie?.poster
+                            ?.ifBlank { entry.poster } ?: entry.poster,
+                        secondFallbackUrl = entry.posterFallback)
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(title, color = Color.White, fontFamily = Vazir,
+                            fontWeight = FontWeight.Bold, fontSize = 24.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (title != entry.originalTitle) {
+                            Text(entry.originalTitle, color = FeatureMuted,
+                                fontFamily = Vazir, fontSize = 17.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(calendarEpisodeLabel(entry),
+                            color = Red, fontFamily = Vazir,
+                            fontWeight = FontWeight.Bold, fontSize = 20.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            lineHeight = 30.sp)
+                        Text(listOf(entry.category.label, entry.genreFa)
+                            .filter { it.isNotBlank() }.joinToString(" • "),
+                            color = FeatureMuted, fontFamily = Vazir,
+                            fontSize = 17.sp)
+                        if (entry.inList) {
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50))
+                                    .background(Red)
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                            ) {
+                                Text("در لیست من", color = Color.White,
+                                    fontFamily = Vazir,
+                                    fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(calendarEpisodeLabel(entry),
-                        color = Color(0xFFFF3B47), fontFamily = Vazir,
-                        fontWeight = FontWeight.Bold, fontSize = 19.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        lineHeight = 28.sp)
-                    Text(listOf(entry.category.label, entry.genreFa)
-                        .filter { it.isNotBlank() }.joinToString(" • "),
-                        color = FeatureMuted, fontFamily = Vazir, fontSize = 17.sp)
-                    if (entry.inList) {
-                        Spacer(Modifier.height(5.dp))
-                        Text("در لیست من", color = Color(0xFFFF6B74),
-                            fontFamily = Vazir, fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp)
-                    }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.width(12.dp))
+                    // قرص قرمز یادآوری
                     Row(
                         Modifier.clip(RoundedCornerShape(50))
-                            .background(if (entry.isLive) Red else Color(0xFF26262C))
-                            .border(1.dp, FeatureBorder, RoundedCornerShape(50))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .background(Red)
+                            .tvClickable(RoundedCornerShape(50)) {
+                                resolve(entry, smart = true)
+                            }
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Filled.Schedule, null, tint = Color.White,
-                            modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (entry.hasExactTime) faTime(entry.airMs)
-                            else "زمان نامشخص",
-                            color = Color.White, fontFamily = Vazir,
-                            fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                        if (resolvingKey == entry.key) {
+                            CircularProgressIndicator(color = Color.White,
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                if (entry.hasRule)
+                                    Icons.Filled.NotificationsActive
+                                else Icons.Filled.Notifications,
+                                "اعلان هوشمند", tint = Color.White,
+                                modifier = Modifier.size(24.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text("یادآوری", color = Color.White, fontFamily = Vazir,
+                            fontWeight = FontWeight.Bold, fontSize = 18.sp,
                             maxLines = 1)
                     }
                 }
-                Column(horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.width(58.dp)) {
-                    Column(
-                        Modifier.clip(RoundedCornerShape(12.dp))
-                            .tvClickable { resolve(entry, smart = true) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        if (resolvingKey == entry.key) {
-                            CircularProgressIndicator(color = Red,
-                                modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Filled.Notifications, "اعلان هوشمند",
-                                tint = if (entry.hasRule) Red else FeatureMuted,
-                                modifier = Modifier.size(27.dp))
-                        }
-                        Text(if (entry.hasRule) "یادآوری" else "اعلان",
-                            color = if (entry.hasRule) Color(0xFFFF3B47)
-                                else FeatureMuted,
-                            fontFamily = Vazir, fontSize = 15.sp, maxLines = 1)
-                    }
-                }
             }
-            }
-           }
-           if (row.size == 1) Spacer(Modifier.weight(1f))
-          }
         }
     }
 }
@@ -1141,6 +1184,8 @@ data class BoxOfficeRow(
     val isNew: Boolean,
     val estimated: Boolean = false,
     val movie: Movie? = null,
+    val posterFallback: String = "",
+    val backdropFallback: String = "",
 )
 
 data class BoxOfficeChart(
@@ -1163,7 +1208,24 @@ private const val BOX_ALL_TIME_MAX_AGE_MS = 24L * 60L * 60L * 1000L
 private data class CachedBoxOffice(val chart: BoxOfficeChart, val fetchedAtMs: Long)
 private val boxChartCache = mutableMapOf<BoxOfficeTab, CachedBoxOffice>()
 
-private fun boxCacheKey(tab: BoxOfficeTab) = "box_office_cache_v2_${tab.name}"
+private fun boxCacheKey(tab: BoxOfficeTab) = "box_office_cache_v3_${tab.name}"
+
+/** پوستر/بک‌دراپ باکس‌آفیس همیشه از دامنه فریم می‌آید (کمکی Api). */
+private fun boxFrameImageUrl(raw: String, size: String): String =
+    Api.boxOfficeImageViaFrame(raw, size)
+
+private fun boxRowWithFrameImages(row: BoxOfficeRow): BoxOfficeRow {
+    val movie = row.movie ?: return row
+    val poster = boxFrameImageUrl(movie.poster, "w500")
+    val backdrop = boxFrameImageUrl(movie.backdrop, "w1280")
+    return row.copy(
+        movie = movie.copy(poster = poster, backdrop = backdrop),
+        // کیفیت کم نمی‌شود: پشتیبان هم همان پوستر/بک‌دراپ کامل است و
+        // کش قدیمی w185/w780 هنگام خواندن به اندازه کامل تبدیل می‌شود.
+        posterFallback = poster,
+        backdropFallback = backdrop,
+    )
+}
 
 private fun boxMovieToJson(m: Movie) = JSONObject().apply {
     put("id", m.id); put("title", m.title); put("year", m.year)
@@ -1205,6 +1267,8 @@ private fun saveBoxOfficeCache(ctx: android.content.Context,
                 put("gross", row.gross)
                 if (row.lastRank != null) put("lastRank", row.lastRank)
                 put("isNew", row.isNew); put("estimated", row.estimated)
+                put("posterFallback", row.posterFallback)
+                put("backdropFallback", row.backdropFallback)
                 row.movie?.let { put("movie", boxMovieToJson(it)) }
             })
         }
@@ -1227,7 +1291,9 @@ private fun loadBoxOfficeCache(ctx: android.content.Context,
                                tab: BoxOfficeTab): CachedBoxOffice? {
     synchronized(boxChartCache) { boxChartCache[tab]?.let { return it } }
     val raw = runCatching {
-        ctx.getSharedPreferences("moviebox", 0).getString(boxCacheKey(tab), null)
+        val prefs = ctx.getSharedPreferences("moviebox", 0)
+        prefs.getString(boxCacheKey(tab), null)
+            ?: prefs.getString("box_office_cache_v2_${tab.name}", null)
     }.getOrNull() ?: return null
     val cached = runCatching {
         val obj = JSONObject(raw)
@@ -1244,7 +1310,9 @@ private fun loadBoxOfficeCache(ctx: android.content.Context,
                 isNew = r.optBoolean("isNew"),
                 estimated = r.optBoolean("estimated"),
                 movie = r.optJSONObject("movie")?.let(::boxMovieFromJson),
-            )
+                posterFallback = r.optString("posterFallback"),
+                backdropFallback = r.optString("backdropFallback"),
+            ).let(::boxRowWithFrameImages)
         }.sortedBy { it.rank }
         if (fetchedAt <= 0L || rows.isEmpty()) null else CachedBoxOffice(
             BoxOfficeChart(
@@ -1266,7 +1334,8 @@ private fun clearBoxOfficeCache(ctx: android.content.Context, tab: BoxOfficeTab)
     synchronized(boxChartCache) { boxChartCache.remove(tab) }
     runCatching {
         ctx.getSharedPreferences("moviebox", 0).edit()
-            .remove(boxCacheKey(tab)).apply()
+            .remove(boxCacheKey(tab))
+            .remove("box_office_cache_v2_${tab.name}").apply()
     }
 }
 
@@ -1375,7 +1444,8 @@ private fun enrichBoxRows(ctx: android.content.Context,
                 val movie = runCatching {
                     resolveTmdbMovie(ctx, row.title, 0, "", isTv = false)
                 }.getOrNull()
-                if (movie == null) row else row.copy(movie = movie)
+                if (movie == null) row
+                else boxRowWithFrameImages(row.copy(movie = movie))
             }
         }
         return futures.mapIndexed { i, f ->
@@ -1389,8 +1459,8 @@ private fun enrichBoxRows(ctx: android.content.Context,
 private const val BOX_SOURCE_NOTE =
     "منبع: The Numbers • خودکار هر ۳۰ دقیقه در این صفحه و هر ۶ ساعت در پس‌زمینه بررسی می‌شود"
 
-private fun fetchBoxOffice(ctx: android.content.Context,
-                           tab: BoxOfficeTab): BoxOfficeChart? {
+private fun fetchBoxOfficeDirect(ctx: android.content.Context,
+                                 tab: BoxOfficeTab): BoxOfficeChart? {
     val today = northAmericaToday()
     return when (tab) {
         BoxOfficeTab.TODAY -> {
@@ -1517,7 +1587,7 @@ private fun fetchBoxOffice(ctx: android.content.Context,
                             title = movie.englishTitle.ifBlank { movie.originalTitle }
                                 .ifBlank { movie.title },
                             gross = revenue, lastRank = null, isNew = false,
-                            movie = movie)
+                            movie = movie).let(::boxRowWithFrameImages)
                     },
                     periodLabel = "پرفروش‌ترین فیلم‌های تاریخ بر اساس فروش جهانی ثبت‌شده",
                     scopeLabel = "فروش جهانی",
@@ -1532,6 +1602,81 @@ private fun fetchBoxOffice(ctx: android.content.Context,
     }
 }
 
+/**
+ * مسیر اصلی باکس‌آفیس از دامنه فریم است تا جدول و پوسترها روی اینترنت
+ * ایران بدون VPN بیایند. مسیر مستقیم فقط پشتیبان شبکه‌هایی است که
+ * منبع را باز می‌کنند. (همان منطق گوشی، با کمکی‌های Api.)
+ */
+private fun fetchBoxOfficeViaFrame(ctx: android.content.Context,
+                                   tab: BoxOfficeTab): BoxOfficeChart? {
+    val tabName = when (tab) {
+        BoxOfficeTab.TODAY -> "today"
+        BoxOfficeTab.WEEK -> "week"
+        BoxOfficeTab.MONTH -> "month"
+        BoxOfficeTab.ALL_TIME -> "all-time"
+    }
+    // کمکی Api پاسخ را اعتبارسنجی می‌کند؛ نامعتبر یعنی null و سقوط به مسیر مستقیم
+    val payload = Api.boxOfficeViaFrame(Prefs.tmdbKey(ctx), tabName) ?: return null
+    val rowsJson = payload.optJSONArray("rows") ?: return null
+    val rows = (0 until rowsJson.length()).mapNotNull { i ->
+        val r = rowsJson.optJSONObject(i) ?: return@mapNotNull null
+        val title = r.optString("title").trim()
+        if (title.isBlank()) return@mapNotNull null
+        val movieJson = r.optJSONObject("movie")
+        BoxOfficeRow(
+            rank = r.optInt("rank", i + 1),
+            title = title,
+            gross = r.optLong("gross"),
+            lastRank = if (r.has("lastRank") && !r.isNull("lastRank"))
+                r.optInt("lastRank") else null,
+            isNew = r.optBoolean("isNew"),
+            estimated = r.optBoolean("estimated"),
+            movie = movieJson?.let(::boxMovieFromJson),
+            posterFallback = movieJson?.optString("posterFallback").orEmpty(),
+            backdropFallback = movieJson?.optString("backdropFallback").orEmpty(),
+        ).let(::boxRowWithFrameImages)
+    }.sortedBy { it.rank }
+    if (rows.isEmpty()) return null
+    val chartDate = runCatching {
+        LocalDate.parse(payload.optString("chartDate")).toEpochDay()
+    }.getOrDefault(0L)
+    if (chartDate <= 0L) return null
+    return BoxOfficeChart(
+        rows = rows,
+        periodLabel = payload.optString("periodLabel"),
+        scopeLabel = payload.optString("scopeLabel"),
+        grossLabel = payload.optString("grossLabel"),
+        sourceNote = payload.optString("sourceNote"),
+        fetchedAtMs = payload.optLong("fetchedAt").takeIf { it > 0 }
+            ?: System.currentTimeMillis(),
+        chartDateEpochDay = chartDate,
+        stale = payload.optBoolean("stale"),
+    )
+}
+
+private fun boxChartComplete(chart: BoxOfficeChart): Boolean =
+    chart.rows.isNotEmpty() && chart.rows.all { row ->
+        val movie = row.movie
+        movie != null && movie.poster.isNotBlank() && movie.backdrop.isNotBlank()
+    }
+
+private fun fetchBoxOffice(ctx: android.content.Context,
+                           tab: BoxOfficeTab): BoxOfficeChart? {
+    val viaFrame = fetchBoxOfficeViaFrame(ctx, tab)
+    if (viaFrame != null && boxChartComplete(viaFrame)) return viaFrame
+    if (viaFrame != null) {
+        // ردیف بدون فیلم/پوستر دوباره غنی می‌شود؛ بعد همه تصویرها به
+        // مسیر دامنه فریم و اندازه کامل تبدیل می‌شوند.
+        val enriched = viaFrame.copy(
+            rows = enrichBoxRows(ctx, viaFrame.rows).map(::boxRowWithFrameImages))
+        if (boxChartComplete(enriched)) return enriched
+        // جدول ناقص را به‌عنوان تازه ذخیره نمی‌کنیم تا قاب جایگزین
+        // برای ۳۰ دقیقه قفل نشود؛ تلاش بعدی دوباره از سرور می‌گیرد.
+        return enriched.copy(fetchedAtMs = 0L)
+    }
+    return fetchBoxOfficeDirect(ctx, tab)
+}
+
 private fun loadBoxOffice(ctx: android.content.Context, tab: BoxOfficeTab,
                           forceRefresh: Boolean = false,
                           maxAgeMs: Long = BOX_CACHE_TTL_MS): BoxOfficeChart? {
@@ -1542,7 +1687,17 @@ private fun loadBoxOffice(ctx: android.content.Context, tab: BoxOfficeTab,
     }
     val fresh = runCatching { fetchBoxOffice(ctx, tab) }.getOrNull()
     if (fresh != null && fresh.rows.isNotEmpty()) {
-        saveBoxOfficeCache(ctx, tab, fresh)
+        if (boxChartComplete(fresh)) {
+            saveBoxOfficeCache(ctx, tab, fresh)
+            return fresh
+        }
+        // اگر کش کامل قبلی برای همان جدول هست، همان پوسترهای واقعی
+        // حفظ می‌شوند؛ وگرنه جدول ناقص فقط همین بار نشان داده می‌شود.
+        val cachedChart = cached?.chart
+        if (cachedChart != null && boxChartComplete(cachedChart) &&
+            cachedChart.chartDateEpochDay == fresh.chartDateEpochDay) {
+            return cachedChart.copy(fromCache = true)
+        }
         return fresh
     }
     // کش قدیمی جلوی تلاش تازه را نمی‌گیرد: اول همیشه منبع بررسی شده است.
@@ -1678,10 +1833,10 @@ fun TvBoxOfficeScreen(openDetail: (Movie) -> Unit,
                     val isSelected = t == state.tab
                     Box(
                         Modifier.weight(1f).clip(RoundedCornerShape(50))
-                            .background(if (isSelected) Red else Color(0xFF26262C))
+                            .background(if (isSelected) Red else FeatureCard)
                             .border(1.dp, if (isSelected) Red else FeatureBorder,
                                 RoundedCornerShape(50))
-                            .tvClickable { state.tab = t }
+                            .tvClickable(RoundedCornerShape(50)) { state.tab = t }
                             .padding(horizontal = 24.dp, vertical = 12.dp),
                     ) {
                         Text(t.label, color = Color.White, fontFamily = Vazir,
@@ -1710,7 +1865,7 @@ fun TvBoxOfficeScreen(openDetail: (Movie) -> Unit,
         if (current != null) {
             item {
                 Text(current.periodLabel,
-                    color = if (current.stale) Color(0xFFFFC46B) else Color.White,
+                    color = Color.White,
                     fontFamily = Vazir, fontWeight = FontWeight.Bold,
                     fontSize = 19.sp, lineHeight = 31.sp)
                 Text(current.scopeLabel, color = Color(0xFFFF6B74),
@@ -1728,15 +1883,20 @@ fun TvBoxOfficeScreen(openDetail: (Movie) -> Unit,
                 item {
                     Box(
                         Modifier.fillMaxWidth().height(260.dp)
-                            .clip(RoundedCornerShape(22.dp))
+                            .clip(RoundedCornerShape(24.dp))
                             .background(Brush.verticalGradient(
                                 listOf(Color(0xFF5A0D13), Color(0xFF16090B))))
-                            .border(1.dp, FeatureBorder, RoundedCornerShape(22.dp))
-                            .tvClickable { resolve(hero, smart = false) },
+                            .border(1.dp, FeatureBorder, RoundedCornerShape(24.dp))
+                            .tvClickable(RoundedCornerShape(24.dp)) {
+                                resolve(hero, smart = false)
+                            },
                     ) {
                         TvFeaturePoster(hero.movie?.backdrop?.ifBlank { hero.movie.poster }
                             ?: hero.movie?.poster ?: "",
-                            Modifier.fillMaxSize(), hero.title.take(1))
+                            Modifier.fillMaxSize(), hero.title.take(1),
+                            fallbackUrl = hero.backdropFallback
+                                .ifBlank { hero.posterFallback },
+                            secondFallbackUrl = hero.posterFallback)
                         Box(Modifier.fillMaxSize().background(
                             Brush.verticalGradient(listOf(
                                 Color.Transparent, Color.Black.copy(alpha = 0.88f)))))
@@ -1788,7 +1948,7 @@ fun TvBoxOfficeScreen(openDetail: (Movie) -> Unit,
                                     fontFamily = Vazir, fontWeight = FontWeight.Bold,
                                     fontSize = 30.sp)
                                 if (hero.estimated) Text("برآوردی",
-                                    color = Color(0xFFFFC46B), fontFamily = Vazir,
+                                    color = FeatureMuted, fontFamily = Vazir,
                                     fontSize = 15.sp)
                             }
                         }
@@ -1801,21 +1961,29 @@ fun TvBoxOfficeScreen(openDetail: (Movie) -> Unit,
             }
             items(current.rows.drop(1), key = { it.rank.toString() + it.title }) { row ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
                         .background(FeatureCard)
-                        .border(1.dp, FeatureBorder, RoundedCornerShape(20.dp))
-                        .tvClickable { resolve(row, smart = false) }
+                        .border(1.dp, FeatureBorder, RoundedCornerShape(24.dp))
+                        .tvClickable(RoundedCornerShape(24.dp)) {
+                            resolve(row, smart = false)
+                        }
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(faNum(row.rank), color = Red, fontFamily = Vazir,
-                        fontWeight = FontWeight.Bold, fontSize = 28.sp,
-                        modifier = Modifier.width(34.dp),
+                        fontWeight = FontWeight.Bold, fontSize = 30.sp,
+                        modifier = Modifier.width(44.dp),
                         textAlign = TextAlign.Center)
-                    TvFeaturePoster(row.movie?.poster ?: "",
-                        Modifier.width(92.dp).height(122.dp)
-                            .clip(RoundedCornerShape(12.dp)), row.title.take(1))
-                    Spacer(Modifier.width(12.dp))
+                    // بندانگشتی پهن ۱۶:۹
+                    TvFeaturePoster(
+                        row.movie?.backdrop?.ifBlank { row.movie.poster }
+                            ?: row.movie?.poster ?: "",
+                        Modifier.width(224.dp).height(126.dp)
+                            .clip(RoundedCornerShape(16.dp)), row.title.take(1),
+                        fallbackUrl = row.backdropFallback
+                            .ifBlank { row.posterFallback },
+                        secondFallbackUrl = row.posterFallback)
+                    Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
                         Text(row.movie?.title?.ifBlank { row.title } ?: row.title,
                             color = Color.White, fontFamily = Vazir,
@@ -1834,11 +2002,11 @@ fun TvBoxOfficeScreen(openDetail: (Movie) -> Unit,
                             fontFamily = Vazir, fontWeight = FontWeight.Bold,
                             fontSize = 23.sp)
                         val movement = when {
-                            row.isNew -> "جدید" to Color(0xFF5FE08A)
+                            row.isNew -> "جدید" to Red
                             row.lastRank == null -> "—" to FeatureMuted
                             row.lastRank > row.rank ->
                                 "صعود ${faNum(row.lastRank - row.rank)}" to
-                                    Color(0xFF5FE08A)
+                                    Color.White
                             row.lastRank < row.rank ->
                                 "نزول ${faNum(row.rank - row.lastRank)}" to FeatureMuted
                             else -> "—" to FeatureMuted
@@ -1847,7 +2015,7 @@ fun TvBoxOfficeScreen(openDetail: (Movie) -> Unit,
                             fontFamily = Vazir, fontWeight = FontWeight.Bold,
                             fontSize = 16.sp)
                         if (row.estimated) Text("برآوردی",
-                            color = Color(0xFFFFC46B), fontFamily = Vazir,
+                            color = FeatureMuted, fontFamily = Vazir,
                             fontSize = 15.sp)
                         TvFocusable(
                             Modifier.size(52.dp),
@@ -1862,7 +2030,7 @@ fun TvBoxOfficeScreen(openDetail: (Movie) -> Unit,
                                         strokeWidth = 2.dp)
                                 } else {
                                     Icon(Icons.Filled.Notifications,
-                                        "اعلان هوشمند", tint = FeatureMuted,
+                                        "اعلان هوشمند", tint = Red,
                                         modifier = Modifier.size(28.dp))
                                 }
                             }
@@ -1872,13 +2040,13 @@ fun TvBoxOfficeScreen(openDetail: (Movie) -> Unit,
             }
             item {
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
                         .background(FeatureCard)
-                        .border(1.dp, FeatureBorder, RoundedCornerShape(16.dp))
+                        .border(1.dp, FeatureBorder, RoundedCornerShape(24.dp))
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Filled.BarChart, null, tint = Color(0xFFFFC46B),
+                    Icon(Icons.Filled.BarChart, null, tint = Red,
                         modifier = Modifier.size(24.dp))
                     Spacer(Modifier.width(10.dp))
                     Column {
@@ -1900,10 +2068,10 @@ fun TvBoxOfficeScreen(openDetail: (Movie) -> Unit,
 private fun SmartToggleRow(title: String, subtitle: String, checked: Boolean,
                            onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
             .background(FeatureCard)
-            .border(1.dp, FeatureBorder, RoundedCornerShape(20.dp))
-            .tvClickable { onChange(!checked) }
+            .border(1.dp, FeatureBorder, RoundedCornerShape(24.dp))
+            .tvClickable(RoundedCornerShape(24.dp)) { onChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1923,7 +2091,7 @@ private fun SmartToggleRow(title: String, subtitle: String, checked: Boolean,
                 checkedThumbColor = Color.White,
                 checkedTrackColor = Red,
                 uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color(0xFF3A3A40),
+                uncheckedTrackColor = Color(0xFF3A3A3A),
                 uncheckedBorderColor = Color.Transparent,
             ),
         )
@@ -2021,9 +2189,9 @@ fun TvSmartNotificationScreen(movie: Movie, seasonHint: Int = 0,
             }
             Spacer(Modifier.height(18.dp))
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
                     .background(FeatureCard)
-                    .border(1.dp, FeatureBorder, RoundedCornerShape(22.dp))
+                    .border(1.dp, FeatureBorder, RoundedCornerShape(24.dp))
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2095,10 +2263,12 @@ fun TvSmartNotificationScreen(movie: Movie, seasonHint: Int = 0,
                     val isSelected = minQuality == value
                     Box(
                         Modifier.weight(1f).clip(RoundedCornerShape(50))
-                            .background(if (isSelected) Red else Color(0xFF26262C))
+                            .background(if (isSelected) Red else FeatureCard)
                             .border(1.dp, if (isSelected) Red else FeatureBorder,
                                 RoundedCornerShape(50))
-                            .tvClickable { minQuality = value }
+                            .tvClickable(RoundedCornerShape(50)) {
+                                minQuality = value
+                            }
                             .padding(horizontal = 24.dp, vertical = 12.dp),
                     ) {
                         Text(label, color = Color.White, fontFamily = Vazir,
@@ -2110,9 +2280,9 @@ fun TvSmartNotificationScreen(movie: Movie, seasonHint: Int = 0,
             }
             Spacer(Modifier.height(16.dp))
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
                     .background(FeatureCard)
-                    .border(1.dp, FeatureBorder, RoundedCornerShape(20.dp))
+                    .border(1.dp, FeatureBorder, RoundedCornerShape(24.dp))
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2140,7 +2310,7 @@ fun TvSmartNotificationScreen(movie: Movie, seasonHint: Int = 0,
                 Spacer(Modifier.height(10.dp))
                 Text("اجازه اعلان تلویزیون داده نشده است؛ اعلان داخل فریم می‌آید، " +
                     "ولی برای نوتیفیکیشن تلویزیون اجازه اعلان را روشن کن.",
-                    color = Color(0xFFFFC46B), fontFamily = Vazir,
+                    color = FeatureMuted, fontFamily = Vazir,
                     fontSize = 17.sp, lineHeight = 29.sp)
             }
             Spacer(Modifier.height(16.dp))
@@ -2148,7 +2318,7 @@ fun TvSmartNotificationScreen(movie: Movie, seasonHint: Int = 0,
                 Modifier.fillMaxWidth().height(72.dp)
                     .clip(RoundedCornerShape(50))
                     .background(if (saving) Color(0xFF7A0D13) else Red)
-                    .tvClickable {
+                    .tvClickable(RoundedCornerShape(50)) {
                     if (saving) return@tvClickable
                     saving = true
                     val rule = SmartRule(
@@ -2249,10 +2419,10 @@ fun TvNotificationCenter(
             }
             Spacer(Modifier.height(18.dp))
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
                     .background(FeatureCard)
-                    .border(1.dp, FeatureBorder, RoundedCornerShape(20.dp))
-                    .tvClickable {
+                    .border(1.dp, FeatureBorder, RoundedCornerShape(24.dp))
+                    .tvClickable(RoundedCornerShape(24.dp)) {
                         favEnabled = !favEnabled
                         FavNotify.setEnabled(ctx, favEnabled)
                     }
@@ -2276,7 +2446,7 @@ fun TvNotificationCenter(
                         checkedThumbColor = Color.White,
                         checkedTrackColor = Red,
                         uncheckedThumbColor = Color.White,
-                        uncheckedTrackColor = Color(0xFF3A3A40),
+                        uncheckedTrackColor = Color(0xFF3A3A3A),
                         uncheckedBorderColor = Color.Transparent,
                     ),
                 )
@@ -2286,7 +2456,7 @@ fun TvNotificationCenter(
                 Text(
                     "اجازه اعلان تلویزیون داده نشده است؛ اعلان‌ها اینجا می‌آیند، " +
                         "ولی نوتیفیکیشن تلویزیون نشان داده نمی‌شود.",
-                    color = Color(0xFFFFC46B), fontFamily = Vazir,
+                    color = FeatureMuted, fontFamily = Vazir,
                     fontSize = 17.sp, lineHeight = 29.sp,
                 )
             }
@@ -2301,10 +2471,12 @@ fun TvNotificationCenter(
         }
         items(items, key = { it.id }) { n ->
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
                     .background(FeatureCard)
-                    .border(1.dp, FeatureBorder, RoundedCornerShape(20.dp))
-                    .tvClickable { n.movie?.let(openDetail) }
+                    .border(1.dp, FeatureBorder, RoundedCornerShape(24.dp))
+                    .tvClickable(RoundedCornerShape(24.dp)) {
+                        n.movie?.let(openDetail)
+                    }
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

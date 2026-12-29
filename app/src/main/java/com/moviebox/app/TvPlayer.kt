@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,10 +60,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class TvPanel { NONE, QUALITY, SUBTITLE, DELAY, AUDIO, SPEED }
+private enum class TvPanel { NONE, QUALITY, SUBTITLE, DELAY, AUDIO, SPEED, EPISODES }
 
 // زبانه‌های پنل زیرنویس طرح ۴ تأییدشده محمد: زبان / پیشنهادی / تأخیر / برگشت
-private enum class TvSubTab { LANGUAGE, SUGGESTED, SEARCH, DELAY }
+private enum class TvSubTab { LANGUAGE, SUGGESTED, SEARCH, DELAY, STYLE }
 
 private fun tvFmt(ms: Long): String {
     if (ms <= 0) return "00:00"
@@ -81,6 +82,31 @@ private fun tvQualityRank(q: String): Int = when {
 }
 
 private fun tvSourceKey(s: Source?) = s?.url?.ifBlank { s.magnet } ?: ""
+
+/**
+ * پخش فایل محلی (دانلودشده روی خود تلویزیون/باکس): منبع مستقیم با
+ * آدرس file:// یا content:// یا مسیر مطلق فایل، بدون شبکه پخش می‌شود.
+ * PlayReq فیلد localFile ندارد؛ صدا‌زننده کافی است Source را با
+ * url=مسیر فایل بسازد تا همین مسیر آن را پخش کند.
+ */
+private fun tvLocalUri(src: Source): Uri? {
+    val url = src.url.trim()
+    return when {
+        url.startsWith("file://") || url.startsWith("content://") -> Uri.parse(url)
+        url.startsWith("/") -> Uri.fromFile(File(url))
+        else -> null
+    }
+}
+
+private fun tvLocalFileMissing(src: Source): Boolean {
+    val url = src.url.trim()
+    val path = when {
+        url.startsWith("/") -> url
+        url.startsWith("file://") -> Uri.parse(url).path ?: return false
+        else -> return false
+    }
+    return !File(path).exists()
+}
 
 private data class TvSrtCue(val startMs: Long, val endMs: Long, val text: String)
 
@@ -181,7 +207,13 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     var bufferedMs by remember { mutableLongStateOf(0L) }
     var scrubMs by remember { mutableStateOf<Long?>(null) }
     var speed by remember { mutableFloatStateOf(1f) }
-    var aspectIdx by remember { mutableIntStateOf(0) } // 0 جا شدن، 1 پر کردن، 2 برش
+    // نسبت تصویر ذخیره می‌شود و در پخش بعدی همان می‌ماند (مثل گوشی)
+    var aspectIdx by remember {
+        mutableIntStateOf(
+            (Prefs.get(ctx, "sub_aspect").toIntOrNull() ?: 0).coerceIn(0, 2))
+    } // 0 جا شدن، 1 پر کردن، 2 برش
+    // ظاهر زیرنویس (اندازه/رنگ/پس‌زمینه/مکان…) ذخیره‌شده، مثل گوشی
+    var subStyle by remember { mutableStateOf(loadTvSubtitleStyle(ctx)) }
     var subtitleDelayMs by remember {
         mutableLongStateOf((Prefs.get(ctx, "sub_delay_ms").toLongOrNull() ?: 0L)
             .coerceIn(-5000L, 5000L))
@@ -189,6 +221,12 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     var audioDelayMs by remember {
         mutableLongStateOf((Prefs.get(ctx, "audio_delay_ms").toLongOrNull() ?: 0L)
             .coerceIn(-5000L, 5000L))
+    }
+    fun applySubStyle(next: TvSubtitleStyle) {
+        // تأخیرها از وضعیت زنده پلیر می‌آیند تا ذخیره ظاهر، آن‌ها را پاک نکند
+        subStyle = next.copy(
+            subtitleDelayMs = subtitleDelayMs, audioDelayMs = audioDelayMs)
+        saveTvSubtitleStyle(ctx, subStyle)
     }
     // با هر تلاش تازه پلیر، پردازشگر تازه است؛ مقدار ذخیره‌شده حفظ می‌شود
     val subtitleDelayHolder = remember(playerAttempt) {
@@ -211,6 +249,24 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         externalCues = if (f != null && f.exists())
             withContext(Dispatchers.IO) { tvParseSrt(f) } else emptyList()
     }
+    // زیرنویس دوم: فایل SRT جدا که دستی و هم‌زمان با زیرنویس اصلی
+    // رندر می‌شود؛ انتخابش پلیر را ری‌استارت نمی‌کند (مثل گوشی)
+    var secondarySub by remember { mutableStateOf<File?>(null) }
+    var secondarySubId by remember { mutableStateOf("") }
+    var secondaryLabel by remember { mutableStateOf("") }
+    var secondaryCues by remember { mutableStateOf<List<TvSrtCue>>(emptyList()) }
+    LaunchedEffect(secondarySub) {
+        val f = secondarySub
+        secondaryCues = if (f != null && f.exists())
+            withContext(Dispatchers.IO) { tvParseSrt(f) } else emptyList()
+    }
+    // انتخاب از پیشنهادها/جست‌وجو برای زیرنویس اصلی است یا دوم؟
+    var subPickSecondary by remember { mutableStateOf(false) }
+    var downloadingSubKey by remember { mutableStateOf<String?>(null) }
+    fun clearSecondary() {
+        secondarySub = null; secondarySubId = ""; secondaryLabel = ""
+        secondaryCues = emptyList()
+    }
     var osSubs by remember { mutableStateOf<List<Subtitle>>(emptyList()) }
     var osLoading by remember { mutableStateOf(false) }
     var osLoaded by remember { mutableStateOf(false) }
@@ -230,6 +286,14 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
     var subSearchLoading by remember { mutableStateOf(false) }
     var subSearchDone by remember { mutableStateOf(false) }
     var nextBusy by remember { mutableStateOf(false) }
+    // پنل فصل و قسمت داخل پلیر (ریموت): فصل‌ها قرصی، قسمت‌ها ردیف پهن
+    var epList by remember { mutableStateOf<List<Episode>>(emptyList()) }
+    var epListLoading by remember { mutableStateOf(false) }
+    var epSeason by remember { mutableIntStateOf(req0.season) }
+    var seasonList by remember { mutableStateOf(listOf(req0.season)) }
+    val epCache = remember { mutableMapOf<Int, List<Episode>>() }
+    var epSwitchBusy by remember { mutableStateOf(false) }
+    val epListState = rememberLazyListState()
     var tRate by remember { mutableLongStateOf(0L) }
     var tSeeds by remember { mutableIntStateOf(0) }
     var tProgress by remember { mutableFloatStateOf(0f) }
@@ -366,7 +430,16 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         val gen = ++loadGeneration
         scope.launch {
             if (src.isDirect) {
-                val uri = Uri.parse(src.url)
+                // فایل محلی: بدون شبکه و بدون سقوط به منبع دیگر پخش می‌شود
+                val localUri = tvLocalUri(src)
+                if (localUri != null && tvLocalFileMissing(src)) {
+                    loadingSource = false; buffering = false
+                    failed = "فایل محلی روی تلویزیون پیدا نشد؛ شاید حذف شده باشد. " +
+                        "از «کیفیت» منبع دیگری را انتخاب کن."
+                    showControls = true
+                    return@launch
+                }
+                val uri = localUri ?: Uri.parse(src.url)
                 currentUri = uri
                 status = ""
                 loadingSource = false
@@ -461,10 +534,94 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 allSources = sources.distinctBy { tvSourceKey(it) }
                     .sortedWith(Api.sourceOrder)
                 triedSources.clear()
-                externalSub = null; osLoaded = false; osSubs = emptyList()
+                externalSub = null; clearSecondary()
+                osLoaded = false; osSubs = emptyList()
                 errorRetries = 0
                 note = "قسمت بعدی: فصل $season قسمت $episode"
                 loadSource(allSources.first(), 0)
+            }
+        }
+    }
+
+    // ---- پنل فصل و قسمت (مثل کشوی قسمت‌های گوشی، سازگار با ریموت) ----
+    fun loadEpisodesOf(season: Int) {
+        epSeason = season
+        epCache[season]?.let { epList = it; return }
+        epList = emptyList()
+        epListLoading = true
+        scope.launch {
+            val eps = withContext(Dispatchers.IO) {
+                runCatching {
+                    FrameCache.loadEpisodes(ctx, req.movie, season)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: if (Api.iranMode || req.movie.id.startsWith("cc"))
+                            CCloud.seriesEpisodes(req.movie, season)
+                        else Api.tmdbEpisodes(Prefs.tmdbKey(ctx), req.movie, season)
+                            .ifEmpty { CCloud.seriesEpisodes(req.movie, season) }
+                }.getOrDefault(emptyList())
+            }
+            val clean = eps.distinctBy { it.number }.sortedBy { it.number }
+            epCache[season] = clean
+            if (epSeason == season) epList = clean
+            epListLoading = false
+        }
+    }
+
+    fun openEpisodes() {
+        panel = TvPanel.EPISODES
+        if (seasonList.size <= 1) {
+            scope.launch {
+                val seasons = withContext(Dispatchers.IO) {
+                    runCatching {
+                        FrameCache.loadDetail(ctx, req.movie)?.second
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: if (Api.iranMode || req.movie.id.startsWith("cc"))
+                                CCloud.seriesSeasons(req.movie)
+                            else Api.tmdbTvDetail(Prefs.tmdbKey(ctx), req.movie).second
+                    }.getOrDefault(emptyList())
+                }
+                if (seasons.isNotEmpty())
+                    seasonList = (seasons + req.season).distinct().sorted()
+            }
+        }
+        loadEpisodesOf(req.season)
+    }
+
+    /** رفتن به قسمت انتخاب‌شده از پنل قسمت‌ها، بدون خروج از پلیر. */
+    fun selectEpisode(season: Int, episode: Int) {
+        if (epSwitchBusy || (season == req.season && episode == req.episode)) return
+        epSwitchBusy = true
+        saveContinue()
+        note = "در حال گرفتن فصل ${faDigits(season)} قسمت ${faDigits(episode)}…"
+        scope.launch {
+            val sources = withContext(Dispatchers.IO) {
+                Api.episodeSources(req.movie, season, episode,
+                    Prefs.torrentEnabled(ctx))
+            }
+            epSwitchBusy = false
+            if (exited) return@launch
+            if (sources.isEmpty()) {
+                note = "برای این قسمت منبعی پیدا نشد"
+            } else {
+                req = req.copy(
+                    epLabel = "فصل $season قسمت $episode",
+                    season = season, episode = episode, startPositionMs = 0)
+                allSources = sources.distinctBy { tvSourceKey(it) }
+                    .sortedWith(Api.sourceOrder)
+                triedSources.clear()
+                externalSub = null; clearSecondary()
+                osLoaded = false; osSubs = emptyList()
+                subQuery = listOf(req.movie.englishTitle,
+                    req.movie.originalTitle, req.movie.title)
+                    .firstOrNull { it.isNotBlank() }.orEmpty() +
+                    " S%02dE%02d".format(season, episode)
+                errorRetries = 0
+                panel = TvPanel.NONE
+                note = "فصل ${faDigits(season)} قسمت ${faDigits(episode)}"
+                loadSource(allSources.first(), 0)
+                scope.launch {
+                    delay(60); runCatching { playFocus.requestFocus() }
+                }
             }
         }
     }
@@ -663,7 +820,8 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 .getOrDefault(Player.STATE_IDLE)
             if (stateNow == Player.STATE_READY) wasReady = true
             if (wasReady && stateNow == Player.STATE_BUFFERING &&
-                player.playWhenReady && !loadingSource) {
+                player.playWhenReady && !loadingSource &&
+                tvLocalUri(currentSource) == null) {
                 val now = System.currentTimeMillis()
                 if (bufferingSince == 0L) {
                     bufferingSince = now; stallBufferedMark = bufferedMs
@@ -709,8 +867,16 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             seekHintTargetMs = null
         }
     }
+    LaunchedEffect(panel, epList, epSeason) {
+        if (panel == TvPanel.EPISODES && epSeason == req.season) {
+            val idx = epList.indexOfFirst { it.number == req.episode }
+            if (idx > 0) runCatching { epListState.scrollToItem(idx) }
+        }
+    }
     LaunchedEffect(panel) {
         if (panel != TvPanel.NONE) {
+            if (panel != TvPanel.EPISODES)
+                runCatching { epListState.scrollToItem(0) }
             delay(60)
             runCatching { panelFocus.requestFocus() }
         }
@@ -906,26 +1072,48 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         )
 
         // زیرنویس: رندر دستی cueها با Compose، مثل گوشی؛ زیرنویس
-        // بیرونیِ دانلودشده بر ترک داخلی مقدم است
+        // بیرونیِ دانلودشده بر ترک داخلی مقدم است. زیرنویس دوم هم جدا
+        // و با همان تأخیر و ظاهر ذخیره‌شده نمایش داده می‌شود؛ مکان هر
+        // دو از تنظیم «مکان نمایش» پنل ظاهر می‌آید.
         val subtitleLookupMs = (positionMs - subtitleDelayMs).coerceAtLeast(0L)
         val shownCue = if (!subtitlesOffByUser && externalCues.isNotEmpty()) {
             externalCues.lastOrNull { it.startMs <= subtitleLookupMs }
                 ?.takeIf { subtitleLookupMs <= it.endMs }?.text ?: ""
         } else cueText
+        val shownSecondaryCue = if (secondaryCues.isNotEmpty()) {
+            secondaryCues.lastOrNull { it.startMs <= subtitleLookupMs }
+                ?.takeIf { subtitleLookupMs <= it.endMs }?.text ?: ""
+        } else ""
+        val primaryTop = subStyle.positionMode == 2 || subStyle.positionMode == 3
+        val secondaryTop = subStyle.positionMode == 0 || subStyle.positionMode == 2
         if (shownCue.isNotBlank() && !subtitlesOffByUser) {
             Box(
-                Modifier.fillMaxSize()
-                    .padding(bottom = if (showControls) 210.dp else 56.dp),
-                contentAlignment = Alignment.BottomCenter,
+                Modifier.fillMaxSize().padding(
+                    start = 120.dp, end = 120.dp,
+                    top = (subStyle.topDistance +
+                        if (showControls) 120f else 0f).dp,
+                    bottom = (subStyle.bottomDistance +
+                        if (showControls) 210f else 28f).dp),
+                contentAlignment = if (primaryTop) Alignment.TopCenter
+                    else Alignment.BottomCenter,
             ) {
-                Text(
-                    shownCue, color = Color.White, fontFamily = Vazir,
-                    fontWeight = FontWeight.Bold, fontSize = 30.sp, lineHeight = 42.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 120.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 20.dp, vertical = 8.dp))
+                TvStyledSubtitleText(shownCue, subStyle)
+            }
+        }
+        if (shownSecondaryCue.isNotBlank()) {
+            val sameSideOffset = if (primaryTop == secondaryTop &&
+                shownCue.isNotBlank() && !subtitlesOffByUser) 84f else 0f
+            Box(
+                Modifier.fillMaxSize().padding(
+                    start = 120.dp, end = 120.dp,
+                    top = (subStyle.topDistance + sameSideOffset +
+                        if (showControls) 120f else 0f).dp,
+                    bottom = (subStyle.bottomDistance + sameSideOffset +
+                        if (showControls) 210f else 28f).dp),
+                contentAlignment = if (secondaryTop) Alignment.TopCenter
+                    else Alignment.BottomCenter,
+            ) {
+                TvStyledSubtitleText(shownSecondaryCue, subStyle)
             }
         }
 
@@ -1044,7 +1232,11 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                         fontWeight = FontWeight.Bold, fontSize = 32.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        (if (currentSource.isDirect) "پخش مستقیم" else "تورنت") +
+                        (when {
+                            tvLocalUri(currentSource) != null -> "فایل محلی"
+                            currentSource.isDirect -> "پخش مستقیم"
+                            else -> "تورنت"
+                        }) +
                             if (currentSource.quality.isNotBlank())
                                 "  •  ${currentSource.quality}" else "",
                         color = Silver, fontFamily = Vazir, fontSize = 18.sp,
@@ -1084,7 +1276,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                 Modifier.fillMaxWidth().height(34.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .border(
-                                        if (seekFocused) 2.dp else 0.dp,
+                                        if (seekFocused) 3.dp else 0.dp,
                                         if (seekFocused) Red else Color.Transparent,
                                         RoundedCornerShape(10.dp))
                                     .onFocusChanged {
@@ -1137,7 +1329,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                     Modifier.fillMaxWidth().padding(horizontal = 14.dp)
                                         .height(if (seekFocused) 8.dp else 6.dp)
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(0xFF3A3A40)),
+                                        .background(Color(0xFF3A3A3A)),
                                 ) {
                                     val bufFrac = if (durationMs > 0)
                                         (bufferedMs.toFloat() / durationMs).coerceIn(0f, 1f)
@@ -1191,6 +1383,9 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                 Icons.Filled.SkipNext,
                                 if (nextBusy) "در حال گرفتن…" else "قسمت بعدی",
                             ) { goNextEpisode() }
+                            TvActionButton(
+                                Icons.Filled.VideoLibrary, "قسمت‌ها",
+                            ) { openEpisodes() }
                         }
                         TvActionButton(
                             Icons.Filled.HighQuality,
@@ -1211,6 +1406,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                             listOf("جا شدن", "پر کردن", "برش")[aspectIdx],
                         ) {
                             aspectIdx = (aspectIdx + 1) % 3
+                            Prefs.set(ctx, "sub_aspect", aspectIdx.toString())
                             note = "نسبت تصویر: " +
                                 listOf("جا شدن در صفحه", "پر کردن صفحه",
                                     "برش و بزرگ‌نمایی")[aspectIdx]
@@ -1289,6 +1485,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 }
             }
             fun makeSubCards(list: List<Subtitle>) = list.map { sub ->
+                val forSecondary = subPickSecondary
                 TvSubCard(
                     key = "os-${sub.id}",
                     title = when {
@@ -1296,11 +1493,17 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                         sub.hearingImpaired -> "English SDH"
                         sub.lang == "en" -> "English"
                         else -> sub.lang.uppercase()
-                    },
+                    } + if (forSecondary) " • دوم" else "",
                     subtitle = sub.matchReason.ifBlank { sub.name },
                     badge = if (sub.matchScore > 0) sub.matchScore else null,
-                    selected = externalSub?.name == "sub-${sub.id}.srt",
+                    selected = if (forSecondary)
+                        secondarySubId == sub.id ||
+                            secondarySub?.name == "sub-${sub.id}.srt"
+                    else externalSub?.name == "sub-${sub.id}.srt",
                 ) {
+                    if (downloadingSubKey != null) return@TvSubCard
+                    downloadingSubKey =
+                        "${sub.id}:${if (forSecondary) "secondary" else "primary"}"
                     osMsg = "در حال گرفتن و وصل کردن زیرنویس…"
                     scope.launch {
                         val f = withContext(Dispatchers.IO) {
@@ -1308,9 +1511,16 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                 Prefs.openSubtitlesKey(ctx), sub,
                                 File(ctx.filesDir, "subs"))
                         }
+                        downloadingSubKey = null
                         if (f == null) {
                             osMsg = "گرفتن زیرنویس ناموفق بود؛ " +
                                 "شاید سهمیه روزانه تمام شده باشد."
+                        } else if (forSecondary) {
+                            // زیرنویس دوم دستی رندر می‌شود؛ پخش دست نمی‌خورد
+                            secondarySub = f
+                            secondarySubId = sub.id
+                            secondaryLabel = sub.release.ifBlank { sub.name }
+                            osMsg = "زیرنویس دوم وصل شد."
                         } else {
                             // رندر دستی؛ پخش ری‌استارت نمی‌شود
                             externalSub = f
@@ -1356,6 +1566,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                     badge = null, selected = subtitleDelayMs == 0L,
                 ) {
                     subtitleDelayMs = 0L
+                    subStyle = subStyle.copy(subtitleDelayMs = 0L)
                     Prefs.set(ctx, "sub_delay_ms", "0")
                 },
                 TvSubCard(
@@ -1364,6 +1575,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                     badge = null, selected = audioDelayMs == 0L,
                 ) {
                     audioDelayMs = 0L
+                    subStyle = subStyle.copy(audioDelayMs = 0L)
                     Prefs.set(ctx, "audio_delay_ms", "0")
                 },
                 TvSubCard(
@@ -1374,6 +1586,8 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 ) {
                     subtitleDelayMs = 0L
                     audioDelayMs = 0L
+                    subStyle = subStyle.copy(
+                        subtitleDelayMs = 0L, audioDelayMs = 0L)
                     Prefs.set(ctx, "sub_delay_ms", "0")
                     Prefs.set(ctx, "audio_delay_ms", "0")
                 },
@@ -1383,6 +1597,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 TvSubTab.SUGGESTED -> suggestedCards
                 TvSubTab.SEARCH -> searchCards
                 TvSubTab.DELAY -> delayCards
+                TvSubTab.STYLE -> emptyList()
             }
             val focusKey = shownCards.firstOrNull { it.selected }?.key
                 ?: shownCards.firstOrNull()?.key
@@ -1394,9 +1609,9 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
             ) {
                 Column(
                     Modifier.fillMaxSize()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xF70D0D12))
-                        .border(1.dp, Color(0xFF2A2A33), RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0xFF141414))
+                        .border(1.dp, Color(0xFF2C2C33), RoundedCornerShape(24.dp))
                         .padding(horizontal = 28.dp, vertical = 18.dp),
                 ) {
                     // سربرگ: عنوان راست، نام اثر محو سمت چپ
@@ -1438,6 +1653,9 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                         TvSubTabButton("تأخیر", subTab == TvSubTab.DELAY) {
                             subTab = TvSubTab.DELAY
                         }
+                        TvSubTabButton("ظاهر", subTab == TvSubTab.STYLE) {
+                            subTab = TvSubTab.STYLE
+                        }
                         TvSubTabButton("برگشت", false) { closeSubPanel() }
                         Spacer(Modifier.weight(1f))
                         if (osLoading) Row(
@@ -1451,13 +1669,55 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                     }
                     osMsg?.let {
                         Spacer(Modifier.height(8.dp))
-                        Text(it, color = Color(0xFFFFC46B), fontFamily = Vazir,
+                        Text(it, color = Silver, fontFamily = Vazir,
                             fontSize = 16.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.height(14.dp))
 
-                    if (subTab == TvSubTab.SEARCH) {
+                    // مقصد انتخاب از پیشنهادها/جست‌وجو: زیرنویس اصلی یا دوم
+                    if (subTab == TvSubTab.LANGUAGE ||
+                        subTab == TvSubTab.SUGGESTED ||
+                        subTab == TvSubTab.SEARCH) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("انتخاب برای:", color = Silver,
+                                fontFamily = Vazir, fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp)
+                            TvSubChip("زیرنویس اصلی", !subPickSecondary) {
+                                subPickSecondary = false
+                            }
+                            TvSubChip("زیرنویس دوم", subPickSecondary) {
+                                subPickSecondary = true
+                            }
+                            if (secondaryLabel.isNotBlank()) {
+                                Text("دوم: $secondaryLabel", color = Silver,
+                                    fontFamily = Vazir, fontSize = 15.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f))
+                                TvSubChip("حذف دوم", false) {
+                                    clearSecondary()
+                                    osMsg = "زیرنویس دوم حذف شد."
+                                }
+                            } else Spacer(Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    if (subTab == TvSubTab.STYLE) {
+                        TvSubtitleStyleControls(
+                            style = subStyle,
+                            aspectIdx = aspectIdx,
+                            onStyle = { applySubStyle(it) },
+                            onAspect = {
+                                aspectIdx = it
+                                Prefs.set(ctx, "sub_aspect", it.toString())
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else if (subTab == TvSubTab.SEARCH) {
                         // جست‌وجوی هوشمند/دستی با کیبورد کنترل از راه دور
                         Row(
                             Modifier.weight(1f),
@@ -1472,7 +1732,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                     Row(
                                         Modifier.fillMaxWidth().height(44.dp)
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(Color(0xFF0B0B0E))
+                                            .background(Color.Black)
                                             .border(2.dp, Red, RoundedCornerShape(12.dp))
                                             .padding(horizontal = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1591,8 +1851,8 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                                         Box(
                                             Modifier.fillMaxWidth().height(84.dp)
                                                 .clip(RoundedCornerShape(16.dp))
-                                                .background(Color(0xFF17171D))
-                                                .border(1.dp, Color(0xFF2C2C35),
+                                                .background(Color(0xFF1C1C1C))
+                                                .border(1.dp, Color(0xFF2C2C33),
                                                     RoundedCornerShape(16.dp)),
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -1624,8 +1884,8 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                             Box(
                                 Modifier.fillMaxWidth().height(84.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xFF17171D))
-                                    .border(1.dp, Color(0xFF2C2C35),
+                                    .background(Color(0xFF1C1C1C))
+                                    .border(1.dp, Color(0xFF2C2C33),
                                         RoundedCornerShape(16.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -1661,11 +1921,11 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                     Spacer(Modifier.height(14.dp))
 
                     // نوار تأخیر زیرنویس و صدا در پایین (در جست‌وجو کیبورد جایش را می‌گیرد)
-                    if (subTab != TvSubTab.SEARCH) Row(
+                    if (subTab != TvSubTab.SEARCH && subTab != TvSubTab.STYLE) Row(
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF141419))
-                            .border(1.dp, Color(0xFF2A2A33),
+                            .background(Color(0xFF1C1C1C))
+                            .border(1.dp, Color(0xFF2C2C33),
                                 RoundedCornerShape(16.dp))
                             .padding(horizontal = 22.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(36.dp),
@@ -1673,12 +1933,14 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                         Box(Modifier.weight(1f)) {
                             TvDelaySlider("تأخیر زیرنویس", subtitleDelayMs) { next ->
                                 subtitleDelayMs = next
+                                subStyle = subStyle.copy(subtitleDelayMs = next)
                                 Prefs.set(ctx, "sub_delay_ms", next.toString())
                             }
                         }
                         Box(Modifier.weight(1f)) {
                             TvDelaySlider("تأخیر صدا", audioDelayMs) { next ->
                                 audioDelayMs = next
+                                subStyle = subStyle.copy(audioDelayMs = next)
                                 Prefs.set(ctx, "audio_delay_ms", next.toString())
                             }
                         }
@@ -1694,7 +1956,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                             contentAlignment = Alignment.CenterStart) {
                             Box(Modifier.fillMaxWidth().height(5.dp)
                                 .clip(RoundedCornerShape(3.dp))
-                                .background(Color(0xFF33333B)))
+                                .background(Color(0xFF333333)))
                             Box(Modifier.fillMaxWidth(frac).height(5.dp)
                                 .clip(RoundedCornerShape(3.dp)).background(Red))
                             Box(Modifier.fillMaxWidth(frac),
@@ -1725,9 +1987,13 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
         if (panel != TvPanel.NONE && panel != TvPanel.SUBTITLE && panel != TvPanel.DELAY) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
             Column(
-                Modifier.align(Alignment.CenterStart).fillMaxHeight().width(560.dp)
-                    .background(Color(0xF2141418))
-                    .padding(horizontal = 30.dp, vertical = 36.dp),
+                Modifier.align(Alignment.CenterStart).fillMaxHeight()
+                    .padding(vertical = 18.dp, horizontal = 18.dp)
+                    .width(if (panel == TvPanel.EPISODES) 680.dp else 560.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xFF141414))
+                    .border(1.dp, Color(0xFF2C2C33), RoundedCornerShape(24.dp))
+                    .padding(horizontal = 30.dp, vertical = 30.dp),
             ) {
                 Text(
                     when (panel) {
@@ -1736,6 +2002,7 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                         TvPanel.DELAY -> "تأخیر زیرنویس و صدا"
                         TvPanel.AUDIO -> "ترک صدا"
                         TvPanel.SPEED -> "سرعت پخش"
+                        TvPanel.EPISODES -> "فصل و قسمت"
                         TvPanel.NONE -> ""
                     },
                     color = Color.White, fontFamily = Vazir,
@@ -1744,8 +2011,36 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                 Text(if (panel == TvPanel.DELAY) "برگشت: زیرنویس" else "برگشت: بستن", color = Silver, fontFamily = Vazir, fontSize = 15.sp)
                 Spacer(Modifier.height(18.dp))
 
+                if (panel == TvPanel.EPISODES) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        seasonList.forEach { sn ->
+                            TvSubChip(
+                                "فصل ${faDigits(sn)}", sn == epSeason,
+                                Modifier.weight(1f)) {
+                                if (sn != epSeason) loadEpisodesOf(sn)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    if (epListLoading) Row(
+                        verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(color = Red,
+                            modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text("در حال گرفتن لیست قسمت‌ها…", color = Silver,
+                            fontFamily = Vazir, fontSize = 17.sp)
+                    }
+                    if (epSwitchBusy) Text(
+                        "در حال گرفتن منبع قسمت انتخاب‌شده…", color = Silver,
+                        fontFamily = Vazir, fontSize = 16.sp,
+                        modifier = Modifier.padding(bottom = 8.dp))
+                }
                 @Suppress("UNUSED_EXPRESSION") tracksVersion
                 LazyColumn(
+                    state = epListState,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 6.dp),
                 ) {
@@ -1793,6 +2088,22 @@ fun TvPlayer(req0: PlayReq, onExit: () -> Unit) {
                             }
                         }
                         TvPanel.SUBTITLE, TvPanel.DELAY -> {}
+                        TvPanel.EPISODES -> {
+                            if (!epListLoading && epList.isEmpty()) item {
+                                Text("لیست قسمت‌ها پیدا نشد.", color = Silver,
+                                    fontFamily = Vazir, fontSize = 18.sp)
+                            }
+                            items(epList, key = { "ep-${it.season}-${it.number}" }) { ep ->
+                                val isCurrent = epSeason == req.season &&
+                                    ep.number == req.episode
+                                TvEpisodeRow(
+                                    ep = ep,
+                                    isCurrent = isCurrent,
+                                    focusRequester =
+                                        if (isCurrent) panelFocus else null,
+                                ) { selectEpisode(epSeason, ep.number) }
+                            }
+                        }
                         TvPanel.AUDIO -> {
                             val audioGroups = player.currentTracks.groups
                                 .filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -1870,9 +2181,9 @@ private fun TvRoundButton(
             .scale(if (focused) 1.1f else 1f)
             .clip(CircleShape)
             .background(
-                if (focused) Red else Color.White.copy(alpha = 0.16f), CircleShape)
+                if (big) Red else Color(0xCC141414), CircleShape)
             .border(if (focused) 3.dp else 0.dp,
-                if (focused) Color.White else Color.Transparent, CircleShape)
+                if (focused) Red else Color.Transparent, CircleShape)
             .onFocusChanged { focused = it.isFocused }
             .then(
                 if (focusRequester != null) Modifier.focusRequester(focusRequester)
@@ -1890,11 +2201,10 @@ private fun TvActionButton(icon: ImageVector, label: String, onClick: () -> Unit
     var focused by remember { mutableStateOf(false) }
     Row(
         Modifier.scale(if (focused) 1.06f else 1f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (focused) Red else Color(0xCC1C1C20), RoundedCornerShape(12.dp))
-            .border(if (focused) 2.dp else 0.dp,
-                if (focused) Color.White else Color.Transparent, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(50))
+            .background(Color(0xCC141414), RoundedCornerShape(50))
+            .border(if (focused) 3.dp else 1.dp,
+                if (focused) Red else Color(0xFF2C2C33), RoundedCornerShape(50))
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
             .padding(horizontal = 18.dp, vertical = 12.dp),
@@ -1916,15 +2226,16 @@ private fun TvPanelRow(
     var focused by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .scale(if (focused) 1.02f else 1f)
+            .clip(RoundedCornerShape(16.dp))
             .background(
                 when {
-                    focused -> Color(0xFF2A2A30)
-                    selected -> Color(0xFF26282E)
+                    selected -> Red
+                    focused -> Color(0xFF232323)
                     else -> Color.Transparent
-                }, RoundedCornerShape(12.dp))
-            .border(if (focused) 2.dp else 0.dp,
-                if (focused) Red else Color.Transparent, RoundedCornerShape(12.dp))
+                }, RoundedCornerShape(16.dp))
+            .border(if (focused) 3.dp else 0.dp,
+                if (focused) Red else Color.Transparent, RoundedCornerShape(16.dp))
             .onFocusChanged { focused = it.isFocused }
             .then(
                 if (focusRequester != null) Modifier.focusRequester(focusRequester)
@@ -1938,10 +2249,12 @@ private fun TvPanelRow(
                 fontWeight = FontWeight.Bold, fontSize = 19.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotBlank())
-                Text(subtitle, color = Silver, fontFamily = Vazir, fontSize = 15.sp,
+                Text(subtitle,
+                    color = if (selected) Color.White.copy(alpha = 0.85f) else Silver,
+                    fontFamily = Vazir, fontSize = 15.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 22.sp)
         }
-        if (selected) Icon(Icons.Filled.Check, null, tint = Red,
+        if (selected) Icon(Icons.Filled.Check, null, tint = Color.White,
             modifier = Modifier.size(28.dp))
     }
 }
@@ -1960,17 +2273,18 @@ private fun TvSubTabButton(label: String, selected: Boolean, onClick: () -> Unit
     var focused by remember { mutableStateOf(false) }
     Box(
         Modifier.width(118.dp).height(42.dp)
-            .clip(RoundedCornerShape(21.dp))
+            .scale(if (focused) 1.05f else 1f)
+            .clip(RoundedCornerShape(50))
             .background(
                 when {
                     selected -> Red
-                    focused -> Color(0xFF33333D)
-                    else -> Color(0xFF23232B)
-                }, RoundedCornerShape(21.dp))
+                    focused -> Color(0xFF2A2A2A)
+                    else -> Color(0xFF232323)
+                }, RoundedCornerShape(50))
             .border(
                 if (focused) 3.dp else 1.dp,
-                if (focused) Color.White else Color(0xFF34343F),
-                RoundedCornerShape(21.dp))
+                if (focused) Red else Color(0xFF343434),
+                RoundedCornerShape(50))
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
@@ -1992,20 +2306,16 @@ private fun TvSubCardView(
             .clip(RoundedCornerShape(16.dp))
             .background(
                 when {
-                    card.selected -> Color(0xFF3A0D12)
-                    focused -> Color(0xFF23232C)
-                    else -> Color(0xFF17171D)
+                    card.selected -> Red
+                    focused -> Color(0xFF232323)
+                    else -> Color(0xFF1C1C1C)
                 }, RoundedCornerShape(16.dp))
             .border(
+                if (focused) 3.dp else 1.dp,
                 when {
-                    focused -> 3.dp
-                    card.selected -> 2.dp
-                    else -> 1.dp
-                },
-                when {
-                    focused -> Color.White
+                    focused -> Red
                     card.selected -> Red
-                    else -> Color(0xFF2C2C35)
+                    else -> Color(0xFF2C2C33)
                 }, RoundedCornerShape(16.dp))
             .onFocusChanged { focused = it.isFocused }
             .then(
@@ -2017,10 +2327,10 @@ private fun TvSubCardView(
     ) {
         if (card.selected) {
             Box(
-                Modifier.size(34.dp).clip(CircleShape).background(Red),
+                Modifier.size(34.dp).clip(CircleShape).background(Color.White),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.Check, null, tint = Color.White,
+                Icon(Icons.Filled.Check, null, tint = Red,
                     modifier = Modifier.size(22.dp))
             }
             Spacer(Modifier.width(12.dp))
@@ -2031,21 +2341,23 @@ private fun TvSubCardView(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (card.subtitle.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
-                Text(card.subtitle, color = Silver, fontFamily = Vazir,
+                Text(card.subtitle,
+                    color = if (card.selected) Color.White.copy(alpha = 0.85f)
+                        else Silver,
+                    fontFamily = Vazir,
                     fontSize = 15.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }
         }
         card.badge?.let { score ->
-            val good = score >= 85
-            val badgeColor = if (good) Color(0xFF3DDC84) else Color(0xFFFFC46B)
             Spacer(Modifier.width(10.dp))
             Box(
-                Modifier.clip(RoundedCornerShape(14.dp))
-                    .border(1.dp, badgeColor, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                Modifier.clip(RoundedCornerShape(50))
+                    .background(if (card.selected) Color.White else Red)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
             ) {
-                Text("تطابق ${faDigits(score)}٪", color = badgeColor,
+                Text("تطابق ${faDigits(score)}٪",
+                    color = if (card.selected) Red else Color.White,
                     fontFamily = Vazir, fontWeight = FontWeight.Bold,
                     fontSize = 15.sp, maxLines = 1)
             }
@@ -2085,7 +2397,7 @@ private fun TvDelaySlider(
                 ) {
                     Box(Modifier.fillMaxWidth().height(6.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(Color(0xFF33333B)))
+                        .background(Color(0xFF333333)))
                     Box(Modifier.fillMaxWidth(frac).height(6.dp)
                         .clip(RoundedCornerShape(3.dp)).background(Red))
                     Box(Modifier.fillMaxWidth(frac),
@@ -2110,10 +2422,10 @@ private fun TvDelayStepButton(label: String, onClick: () -> Unit) {
         Modifier.size(38.dp)
             .scale(if (focused) 1.1f else 1f)
             .clip(CircleShape)
-            .background(if (focused) Red else Color(0xFF2A2A33), CircleShape)
+            .background(Color(0xFF232323), CircleShape)
             .border(
                 if (focused) 3.dp else 1.dp,
-                if (focused) Color.White else Color(0xFF3D3D48), CircleShape)
+                if (focused) Red else Color(0xFF3A3A3A), CircleShape)
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
@@ -2132,24 +2444,26 @@ private fun TvSubChip(
 ) {
     var focused by remember { mutableStateOf(false) }
     Box(
-        modifier.height(38.dp)
-            .clip(RoundedCornerShape(19.dp))
+        modifier.height(40.dp)
+            .scale(if (focused) 1.05f else 1f)
+            .clip(RoundedCornerShape(50))
             .background(
                 when {
                     selected -> Red
-                    focused -> Color(0xFF33333D)
-                    else -> Color(0xFF23232B)
-                }, RoundedCornerShape(19.dp))
+                    focused -> Color(0xFF2A2A2A)
+                    else -> Color(0xFF232323)
+                }, RoundedCornerShape(50))
             .border(
                 if (focused) 3.dp else 1.dp,
-                if (focused) Color.White else Color(0xFF34343F),
-                RoundedCornerShape(19.dp))
+                if (focused) Red else Color(0xFF343434),
+                RoundedCornerShape(50))
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = Color.White, fontFamily = Vazir,
-            fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
+            fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1,
+            modifier = Modifier.padding(horizontal = 18.dp))
     }
 }
 
@@ -2161,19 +2475,340 @@ private fun TvSubKey(
 ) {
     var focused by remember { mutableStateOf(false) }
     Box(
-        modifier.height(36.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (focused) Red else Color(0xFF1B1B22),
-                RoundedCornerShape(8.dp))
+        modifier.height(38.dp)
+            .scale(if (focused) 1.06f else 1f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF1C1C1C), RoundedCornerShape(12.dp))
             .border(
-                if (focused) 2.dp else 1.dp,
-                if (focused) Color.White else Color(0xFF2C2C35),
-                RoundedCornerShape(8.dp))
+                if (focused) 3.dp else 1.dp,
+                if (focused) Red else Color(0xFF2C2C33),
+                RoundedCornerShape(12.dp))
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = Color.White, fontFamily = Vazir,
             fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1)
+    }
+}
+
+/** ردیف قسمت در پنل فصل و قسمت: بندانگشتی ۱۶:۹، قسمت جاری قرمز. */
+@Composable
+private fun TvEpisodeRow(
+    ep: Episode,
+    isCurrent: Boolean,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth()
+            .scale(if (focused) 1.02f else 1f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                when {
+                    isCurrent -> Red
+                    focused -> Color(0xFF232323)
+                    else -> Color(0xFF1C1C1C)
+                }, RoundedCornerShape(16.dp))
+            .border(if (focused) 3.dp else 1.dp,
+                if (focused) Red else Color(0xFF2C2C33),
+                RoundedCornerShape(16.dp))
+            .onFocusChanged { focused = it.isFocused }
+            .then(
+                if (focusRequester != null) Modifier.focusRequester(focusRequester)
+                else Modifier)
+            .clickable { onClick() }
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Poster(ep.still,
+            Modifier.width(160.dp).height(90.dp)
+                .clip(RoundedCornerShape(12.dp)),
+            fallbackLetter = faDigits(ep.number))
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text("قسمت ${faDigits(ep.number)}", color = Color.White,
+                fontFamily = Vazir, fontWeight = FontWeight.Bold,
+                fontSize = 20.sp, maxLines = 1)
+            cleanEpisodeName(ep).takeIf { it.isNotBlank() }?.let { name ->
+                Text(name,
+                    color = if (isCurrent) Color.White.copy(alpha = 0.85f)
+                        else Silver,
+                    fontFamily = Vazir, fontSize = 16.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+            if (ep.rating > 0) Text(
+                "★ ${"%.1f".format(ep.rating)}",
+                color = if (isCurrent) Color.White else Silver,
+                fontFamily = Vazir, fontSize = 15.sp)
+        }
+        if (isCurrent) Text("در حال پخش", color = Color.White,
+            fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+    }
+}
+
+/** ردیف کم‌وزیادکردن با ریموت برای تنظیم‌های ظاهر زیرنویس. */
+@Composable
+private fun TvStyleStepper(
+    label: String, valueText: String,
+    onMinus: () -> Unit, onPlus: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = Color.White, fontFamily = Vazir,
+            fontSize = 18.sp, modifier = Modifier.weight(1f))
+        TvDelayStepButton("−") { onMinus() }
+        Text(valueText, color = Color.White, fontFamily = Vazir,
+            fontWeight = FontWeight.Bold, fontSize = 17.sp,
+            textAlign = TextAlign.Center, modifier = Modifier.width(110.dp))
+        TvDelayStepButton("+") { onPlus() }
+    }
+}
+
+/** ردیف رنگ‌های زیرنویس؛ انتخاب‌شده حاشیه/تیک قرمز دارد. */
+@Composable
+private fun TvStyleColorRow(
+    label: String, colors: List<Color>, selected: Int,
+    onPick: (Int) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = Color.White, fontFamily = Vazir,
+            fontSize = 18.sp, modifier = Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            colors.forEachIndexed { index, color ->
+                var focused by remember { mutableStateOf(false) }
+                Box(
+                    Modifier.size(42.dp)
+                        .scale(if (focused) 1.12f else 1f)
+                        .clip(CircleShape).background(color)
+                        .border(
+                            when {
+                                focused -> 3.dp
+                                index == selected -> 3.dp
+                                else -> 1.dp
+                            },
+                            when {
+                                focused -> Red
+                                index == selected -> Red
+                                else -> Color(0xFF555555)
+                            }, CircleShape)
+                        .onFocusChanged { focused = it.isFocused }
+                        .clickable { onPick(index) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (index == selected) Icon(Icons.Filled.Check, null,
+                        tint = if (color == Color.White) Red else Color.White,
+                        modifier = Modifier.size(22.dp))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * پنل «ظاهر» زیرنویس تلویزیون: پیش‌نمایش زنده + همه تنظیم‌های گوشی
+ * (اندازه، مقیاس، رنگ متن/پس‌زمینه، شفافیت، ضخیم/حاشیه/سایه/محو نرم،
+ * ضخامت حاشیه، مکان نمایش و فاصله‌ها) با دکمه‌های ریموت؛ هر تغییر
+ * همان لحظه ذخیره می‌شود.
+ */
+@Composable
+private fun TvSubtitleStyleControls(
+    style: TvSubtitleStyle,
+    aspectIdx: Int,
+    onStyle: (TvSubtitleStyle) -> Unit,
+    onAspect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(vertical = 4.dp),
+    ) {
+        item {
+            // پیش‌نمایش: زیرنویس اول و دوم با مکان انتخاب‌شده
+            Box(
+                Modifier.fillMaxWidth().height(150.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black)
+                    .border(1.dp, Color(0xFF2C2C33), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+            ) {
+                val primaryTop = style.positionMode == 2 || style.positionMode == 3
+                val secondaryTop = style.positionMode == 0 || style.positionMode == 2
+                Box(Modifier.fillMaxSize()
+                    .padding(
+                        top = if (secondaryTop && style.positionMode == 2) 48.dp else 0.dp,
+                        bottom = if (!secondaryTop && style.positionMode == 1) 48.dp else 0.dp),
+                    contentAlignment = if (secondaryTop) Alignment.TopCenter
+                        else Alignment.BottomCenter) {
+                    TvStyledSubtitleText("Secondary Subtitle Sample", style)
+                }
+                Box(Modifier.fillMaxSize(),
+                    contentAlignment = if (primaryTop) Alignment.TopCenter
+                        else Alignment.BottomCenter) {
+                    TvStyledSubtitleText("نمونه زیرنویس اول (فارسی)", style)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            TvStyleStepper("اندازه متن", faDigits(style.textSize.toInt()),
+                onMinus = {
+                    onStyle(style.copy(
+                        textSize = (style.textSize - 1f).coerceIn(12f, 34f)))
+                },
+                onPlus = {
+                    onStyle(style.copy(
+                        textSize = (style.textSize + 1f).coerceIn(12f, 34f)))
+                })
+            TvStyleStepper("مقیاس", "${faDigits(style.scalePercent.toInt())}٪",
+                onMinus = {
+                    onStyle(style.copy(
+                        scalePercent = (style.scalePercent - 10f)
+                            .coerceIn(60f, 160f)))
+                },
+                onPlus = {
+                    onStyle(style.copy(
+                        scalePercent = (style.scalePercent + 10f)
+                            .coerceIn(60f, 160f)))
+                })
+            TvStyleColorRow("رنگ متن", TvSubtitleTextColors,
+                style.textColorIndex) {
+                onStyle(style.copy(textColorIndex = it))
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("پس‌زمینه زیرنویس", color = Color.White, fontFamily = Vazir,
+                    fontSize = 18.sp, modifier = Modifier.weight(1f))
+                TvSubChip(if (style.backgroundEnabled) "روشن" else "خاموش",
+                    style.backgroundEnabled) {
+                    onStyle(style.copy(
+                        backgroundEnabled = !style.backgroundEnabled))
+                }
+            }
+            TvStyleColorRow("رنگ پس‌زمینه", TvSubtitleBackgroundColors,
+                style.backgroundColorIndex) {
+                onStyle(style.copy(
+                    backgroundColorIndex = it, backgroundEnabled = true))
+            }
+            TvStyleStepper("شفافیت پس‌زمینه",
+                "${faDigits(style.backgroundTransparency.toInt())}٪",
+                onMinus = {
+                    onStyle(style.copy(
+                        backgroundTransparency =
+                            (style.backgroundTransparency - 10f)
+                                .coerceIn(0f, 100f)))
+                },
+                onPlus = {
+                    onStyle(style.copy(
+                        backgroundTransparency =
+                            (style.backgroundTransparency + 10f)
+                                .coerceIn(0f, 100f)))
+                })
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TvSubChip("ضخیم", style.bold, Modifier.weight(1f)) {
+                    onStyle(style.copy(bold = !style.bold))
+                }
+                TvSubChip("حاشیه دور متن", style.outline, Modifier.weight(1f)) {
+                    onStyle(style.copy(outline = !style.outline))
+                }
+                TvSubChip("سایه", style.shadow, Modifier.weight(1f)) {
+                    onStyle(style.copy(shadow = !style.shadow))
+                }
+                TvSubChip("محو شدن نرم", style.softFade, Modifier.weight(1f)) {
+                    onStyle(style.copy(softFade = !style.softFade))
+                }
+            }
+            TvStyleStepper("ضخامت حاشیه",
+                faDigits(style.outlineWidth.toInt()) + "٫" +
+                    faDigits(((style.outlineWidth * 10).toInt()) % 10),
+                onMinus = {
+                    onStyle(style.copy(
+                        outlineWidth = (style.outlineWidth - 0.4f)
+                            .coerceIn(0f, 6f)))
+                },
+                onPlus = {
+                    onStyle(style.copy(
+                        outlineWidth = (style.outlineWidth + 0.4f)
+                            .coerceIn(0f, 6f)))
+                })
+            Spacer(Modifier.height(8.dp))
+            Text("مکان نمایش زیرنویس (تکی / دوتایی)", color = Color.White,
+                fontFamily = Vazir, fontSize = 18.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                listOf("اولی پایین، دومی بالا", "هر دو پایین",
+                    "هر دو بالا", "اولی بالا، دومی پایین")
+                    .forEachIndexed { index, label ->
+                        TvSubChip(label, style.positionMode == index,
+                            Modifier.weight(1f)) {
+                            onStyle(style.copy(positionMode = index))
+                        }
+                    }
+            }
+            Spacer(Modifier.height(6.dp))
+            TvStyleStepper("فاصله از پایین", faDigits(style.bottomDistance.toInt()),
+                onMinus = {
+                    onStyle(style.copy(
+                        bottomDistance = (style.bottomDistance - 4f)
+                            .coerceIn(0f, 120f)))
+                },
+                onPlus = {
+                    onStyle(style.copy(
+                        bottomDistance = (style.bottomDistance + 4f)
+                            .coerceIn(0f, 120f)))
+                })
+            TvStyleStepper("فاصله از بالا", faDigits(style.topDistance.toInt()),
+                onMinus = {
+                    onStyle(style.copy(
+                        topDistance = (style.topDistance - 4f)
+                            .coerceIn(0f, 120f)))
+                },
+                onPlus = {
+                    onStyle(style.copy(
+                        topDistance = (style.topDistance + 4f)
+                            .coerceIn(0f, 120f)))
+                })
+            Spacer(Modifier.height(8.dp))
+            Text("نسبت تصویر ویدیو", color = Color.White, fontFamily = Vazir,
+                fontSize = 18.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                listOf("جا شدن", "پر کردن", "برش").forEachIndexed { index, label ->
+                    TvSubChip(label, aspectIdx == index, Modifier.weight(1f)) {
+                        onAspect(index)
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                TvSubChip("بازگشت تنظیمات پیش‌فرض", false) {
+                    onStyle(TvSubtitleStyle(
+                        subtitleDelayMs = style.subtitleDelayMs,
+                        audioDelayMs = style.audioDelayMs))
+                    onAspect(0)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
     }
 }
